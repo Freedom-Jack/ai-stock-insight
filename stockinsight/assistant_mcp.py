@@ -71,7 +71,7 @@ def watchlist(db):
     resolved = {r["id"]: r for r in universe.active_instruments(db)}
     listings = {}
     for row in db.execute(
-        """SELECT i.id, i.ticker, i.listing_exchange, i.currency, i.resolution_status,
+        """SELECT i.id,
                   s.alias, m.display_order
            FROM instruments i JOIN source_memberships m ON m.instrument_id=i.id
            JOIN watchlist_sources s ON s.id=m.source_id
@@ -151,7 +151,7 @@ def capture(db, job_id, worker_key, provider):
 
 TOOLS = {
     "get_alert": (monitor_alerts.get_alert, ("alert_id",), "Read a frozen qualified news report by the exact alert ID from the event."),
-    "watchlist": (watchlist, (), "Read active listing identities, watchlist names and display order."),
+    "watchlist": (watchlist, (), "Read active listing identities, watchlist names and one-based positions."),
     "monitor_health": (health, (), "Read coverage, Work dot receipts and prioritized pending jobs. A statement includes the cited market-wide update and observation time."),
     "read_case": (assistant.case, ("case_id",), "Read accepted revisions, citations, gaps and open work."),
     "request_followup": (
