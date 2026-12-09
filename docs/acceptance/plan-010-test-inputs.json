@@ -1,0 +1,192 @@
+{
+  "round": "010",
+  "frozen_before_implementation_review": true,
+  "initial_sha256": "7e9050633a2fd9001443dff47dc965d005f3c5ab37fbdd513d7393a7c9ea7e5e",
+  "initial": {
+    "predeclared_before_round_ten_plan_or_candidate": true,
+    "independent_truth": "Apple Inc (CIK 0000320193) fiscal second quarter 2025, quarterly consolidated US-GAAP operating income divided by net sales for the standalone fiscal quarter ended 2025-03-29. Retrieve the contemporaneous company earnings release, its SEC 8-K & exhibit and the 10-Q accepted time. Also get the prior-year comparable quarter and consecutive quarter when a baseline calls for it. Preserve integers in millions and ratios to full precision.",
+    "forecast_controls": [
+      "One saved call well before the first public announcement.",
+      "A purported forecast submitted after the release but before the longer 10-Q; the later filing cannot make the call prospective.",
+      "A call made to one side of the exact ratio while display rounding appears to put it on the threshold.",
+      "Independent small synthetic cohort including hit, miss, ties against a simple stated benchmark, abstention, overdue missing outcome, duplicate outcome, requests/classes/revisions with same quarter, and post-outcome notes. Denominator must keep failures and distinguish paired scoring.",
+      "Opening an old prediction after a correction shows the original terms, when the facts became public, which version was scored and what changed. Keep what the system predicted separate from user input and historical replay."
+    ],
+    "decision": "Check what the user could have known when the call became immutable, what mechanical benchmark was available under the same rule, and what the observations support about incremental information. No retrospective selection of winners."
+  },
+  "baseline_build": "998229f181bbdb93863a169f95d244bcbaad50fb347b430b360386e05254b05e",
+  "filing_holdout": {
+    "ticker": "AAPL",
+    "cik": "0000320193",
+    "period_start": "2024-12-29",
+    "period_end": "2025-03-29",
+    "threshold_pct": "31.03",
+    "qualifier": "at least",
+    "actual": {
+      "operating_income_usd_million": 29589,
+      "revenue_usd_million": 95359,
+      "exact_expression": "100*29589/95359",
+      "margin_pct": "31.02905861009448505122746673"
+    },
+    "result": 0,
+    "issuer_news_day": "2025-05-01",
+    "known_by_utc": "2025-05-01T20:30:21Z",
+    "later_form_utc": "2025-05-02T10:00:46Z",
+    "test_stamps": {
+      "before": "2025-04-29T19:00:00Z",
+      "exact": "2025-05-01T20:30:21Z",
+      "between": "2025-05-01T22:30:00Z",
+      "date_only_same_day": "2025-05-01T14:00:00Z"
+    },
+    "gaps": "Exact earliest publisher newsroom time is unknown; date precision can establish strictly earlier days or a known latest boundary but cannot prove a same-day prediction preceded an unclocked release.",
+    "sources": [
+      "https://www.apple.com/newsroom/pdfs/fy2025-q2/FY25_Q2_Consolidated_Financial_Statements.pdf",
+      "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/0000320193-25-000055-index.htm",
+      "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+      "https://www.sec.gov/Archives/edgar/data/320193/000032019325000057/0000320193-25-000057-index.htm"
+    ]
+  },
+  "synthetic_rules": {
+    "threshold_pct": 12,
+    "outcome_fixtures": {
+      "miss_then_later_hit": [
+        [
+          1000,
+          119
+        ],
+        [
+          1000,
+          140
+        ]
+      ],
+      "equal": [
+        1000,
+        120
+      ],
+      "ytd_only": [
+        2000,
+        270
+      ],
+      "adjusted_only": [
+        1000,
+        155
+      ],
+      "segment_only": [
+        500,
+        80
+      ],
+      "net_sales_nonpositive": [
+        0,
+        120
+      ]
+    },
+    "history": {
+      "slots": 8,
+      "four_comparable": [
+        null,
+        [
+          "100",
+          "12"
+        ],
+        null,
+        [
+          "100",
+          "15"
+        ],
+        null,
+        [
+          "100",
+          "11"
+        ],
+        null,
+        [
+          "100",
+          "8"
+        ]
+      ],
+      "four_n": 4,
+      "four_k": 2,
+      "four_smoothed": "3/6",
+      "three_comparable": [
+        null,
+        [
+          "100",
+          "12"
+        ],
+        null,
+        null,
+        null,
+        [
+          "100",
+          "11"
+        ],
+        null,
+        [
+          "100",
+          "8"
+        ]
+      ],
+      "three_n": 3,
+      "three_k": 1,
+      "three_smoothed": "2/5",
+      "three_paired": false,
+      "lookahead": "Prior-quarter revision learned after forecast must not enter its historical baseline; missing fiscal quarter cannot be replaced by a ninth earlier quarter."
+    },
+    "pairs": [
+      {
+        "p": ".85",
+        "benchmark": ".5",
+        "y": 0,
+        "user_loss": ".7225",
+        "benchmark_loss": ".25"
+      },
+      {
+        "p": ".4",
+        "benchmark": ".5",
+        "y": 1,
+        "user_loss": ".36",
+        "benchmark_loss": ".25"
+      }
+    ],
+    "paired_mean": {
+      "user": ".54125",
+      "baseline": ".25",
+      "user_minus_baseline": ".29125"
+    },
+    "development_pairs": [
+      [
+        ".75",
+        ".60",
+        1
+      ],
+      [
+        ".80",
+        ".40",
+        0
+      ]
+    ],
+    "development_mean": [
+      ".35125",
+      ".16"
+    ],
+    "registration": [
+      "missing baseline",
+      "insufficient history",
+      "awaiting outcome",
+      "abstain",
+      "late entered",
+      "duplicate issuer classes",
+      "later probability revision",
+      "removed from list",
+      "withdrawn",
+      "prior report with a different fiscal period"
+    ]
+  },
+  "operations": [
+    "ordinary research host reads the next source, keeps the fixed-period result apart from standing alerts",
+    "early press vs later filing, date only, late evidence and restatement; preserve immutable previous versions",
+    "desktop and narrow Edge keyboard from comparison to journal, private reason to raw data and follow-up, compatible old edition, ordinary shared and separate private workspace, zero paid network or model calls for local inputs",
+    "at least one real-current-clock future observation in isolated desk under Verify's own authorship; confirm pending, real timestamp and source/decision versions, avoid assigning the user's personal judgment or prospective score"
+  ],
+  "replay_boundary": "All historical forecast times use an explicit controlled clock. Financial reporting facts were obtained independently from publisher and SEC. The real-current-clock prospective registration is a separate artifact with no outcome to date."
+}

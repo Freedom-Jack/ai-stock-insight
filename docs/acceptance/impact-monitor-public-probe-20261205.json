@@ -1,0 +1,184 @@
+{
+  "pqc": {
+    "at": "2026-12-05T18:40:30.406261Z",
+    "requests": [
+      {
+        "source": "www.federalregister.gov",
+        "query": "post quantum cryptography",
+        "parent": "pq0",
+        "intent": "seed",
+        "at": "2026-12-05T18:40:26.385667Z",
+        "count": 8,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:26.765223Z"
+      },
+      {
+        "source": "api.crossref.org",
+        "query": "post quantum cryptography",
+        "parent": "pq0",
+        "intent": "seed",
+        "at": "2026-12-05T18:40:26.765238Z",
+        "count": 8,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:27.481924Z"
+      },
+      {
+        "source": "api.usaspending.gov",
+        "query": "post-quantum cryptography",
+        "parent": "pq0",
+        "intent": "search federal prime contracts",
+        "at": "2026-12-05T18:40:27.482309Z",
+        "count": 6,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:28.184707Z"
+      },
+      {
+        "source": "www.federalregister.gov",
+        "query": "post quantum fips based digital",
+        "parent": "fr:2024-17956",
+        "intent": "follow evidence",
+        "at": "2026-12-05T18:40:28.205874Z",
+        "count": 8,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:28.550243Z"
+      },
+      {
+        "source": "api.crossref.org",
+        "query": "post quantum fips based limitations alternatives",
+        "parent": "fr:2024-17956",
+        "intent": "seek qualifications",
+        "at": "2026-12-05T18:40:28.550255Z",
+        "count": 8,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:29.147387Z"
+      },
+      {
+        "source": "query.wikidata.org",
+        "query": [
+          "DUNU TECH, LLC"
+        ],
+        "parent": "pq0",
+        "intent": "resolve named issuers",
+        "at": "2026-12-05T18:40:29.177026Z",
+        "count": 0,
+        "status": "unavailable",
+        "detail": "The source TLS certificate could not be verified.",
+        "finished": "2026-12-05T18:40:29.452065Z"
+      },
+      {
+        "source": "www.nasdaqtrader.com",
+        "query": "US common equity directory",
+        "parent": "pq0",
+        "intent": "resolve public listing names locally",
+        "at": "2026-12-05T18:40:29.455329Z",
+        "count": 2,
+        "status": "ok",
+        "listings_checked": 5090,
+        "cached": false,
+        "finished": "2026-12-05T18:40:30.376431Z"
+      }
+    ],
+    "documents": 38,
+    "selected": [
+      {
+        "id": "fr:2024-17956",
+        "url": "https://www.federalregister.gov/documents/2024/08/14/2024-17956/announcing-issuance-of-federal-information-processing-standards-fips-fips-203-module-lattice-based",
+        "title": "Announcing Issuance of Federal Information Processing Standards (FIPS) FIPS 203, Module-Lattice-Based Key-Encapsulation Mechanism Standard, FIPS 204, Module-Lattice-Based Digital Signature Standard, and FIPS 205, Stateless Hash-Based Digital Signature Standard"
+      },
+      {
+        "id": "fr:2023-18197",
+        "url": "https://www.federalregister.gov/documents/2023/08/24/2023-18197/request-for-comments-on-draft-fips-203-draft-fips-204-and-draft-fips-205",
+        "title": "Request for Comments on Draft FIPS-203, Draft FIPS-204, and Draft FIPS-205"
+      },
+      {
+        "id": "usaspending:CONT_AWD_47QTCX26F0010_4732_47QTCA24D00CA_4732",
+        "url": "https://www.usaspending.gov/award/CONT_AWD_47QTCX26F0010_4732_47QTCA24D00CA_4732",
+        "title": "Federal contract to DUNU TECH, LLC: THIS CONTRACT SEEKS A SINGLE CYBER SUPPLY CHAIN RISK MANAGEMENT (C-SCRM) AND POST-QUANTUM CRYPTOGRAPHY (PQC) SUBJECT MATTER EXPERT (SME)."
+      },
+      {
+        "id": "doi:10.46810/tdfd.1883893",
+        "url": "https://doi.org/10.46810/tdfd.1883893",
+        "title": "Comparative Performance Analysis of Classical and Post-Quantum Cryptography (FIPS 203/204) on ARMv8 IoT Devices Across NIST Security Levels"
+      }
+    ],
+    "public_directory_candidates": [],
+    "frozen_urls_found": []
+  },
+  "shipping": {
+    "at": "2026-12-05T18:40:33.046953Z",
+    "requests": [
+      {
+        "source": "www.federalregister.gov",
+        "query": "shipping disruptions raise trade",
+        "parent": "sh0",
+        "intent": "seed",
+        "at": "2026-12-05T18:40:30.406334Z",
+        "count": 8,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:30.887988Z"
+      },
+      {
+        "source": "api.crossref.org",
+        "query": "shipping disruptions raise trade",
+        "parent": "sh0",
+        "intent": "seed",
+        "at": "2026-12-05T18:40:30.888003Z",
+        "count": 8,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:31.424650Z"
+      },
+      {
+        "source": "api.usaspending.gov",
+        "query": "shipping disruptions",
+        "parent": "sh0",
+        "intent": "search federal prime contracts",
+        "at": "2026-12-05T18:40:31.424728Z",
+        "count": 0,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:32.105535Z"
+      },
+      {
+        "source": "www.federalregister.gov",
+        "query": "shipping disruptions conflicts",
+        "parent": "doi:10.2139/ssrn.6668358",
+        "intent": "follow evidence",
+        "at": "2026-12-05T18:40:32.120158Z",
+        "count": 8,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:32.511295Z"
+      },
+      {
+        "source": "api.crossref.org",
+        "query": "shipping disruptions conflicts limitations alternatives",
+        "parent": "doi:10.2139/ssrn.6668358",
+        "intent": "seek qualifications",
+        "at": "2026-12-05T18:40:32.511331Z",
+        "count": 8,
+        "status": "ok",
+        "finished": "2026-12-05T18:40:32.982681Z"
+      },
+      {
+        "source": "www.nasdaqtrader.com",
+        "query": "US common equity directory",
+        "parent": "sh0",
+        "intent": "resolve public listing names locally",
+        "at": "2026-12-05T18:40:32.994770Z",
+        "count": 0,
+        "status": "ok",
+        "listings_checked": 5090,
+        "cached": true,
+        "finished": "2026-12-05T18:40:33.030326Z"
+      }
+    ],
+    "documents": 32,
+    "selected": [
+      {
+        "id": "doi:10.2139/ssrn.6668358",
+        "url": "https://doi.org/10.2139/ssrn.6668358",
+        "title": "Conflicts and Shipping Disruptions That Raise U.S Prices"
+      }
+    ],
+    "public_directory_candidates": [],
+    "frozen_urls_found": []
+  }
+}

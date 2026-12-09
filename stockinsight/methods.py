@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from statistics import median
 
-from . import events, evidence, universe
+from . import events, evidence, market_statements, universe
 from .db import instant, is_fixture, now, uid, write
 
 SCHEMA = """
@@ -34,7 +34,7 @@ CREATE TABLE method_cohorts(
 """
 
 METRICS = ("revenue", "earnings_per_share", "net_income", "operating_margin", "free_cash_flow", "close_price")
-EXPECTATIONS = ("issuer_guidance", "street_consensus", "model_estimate", "operator_scenario")
+EXPECTATIONS = ("issuer_guidance", "street_consensus", "model_estimate", "pre_release_estimate", "operator_scenario")
 FOCI = ("disclosure", "expectations", "exposure")
 PRICE_FIELDS = (
     "ticker",
@@ -107,6 +107,9 @@ def _claim(body, text, *sources):
         if source["origin"] == "issuer_news":
             meta = json.loads(source["locator"])
             citation.update(url=meta["link"], published_at=meta["published_at"])
+        elif source["origin"] in market_statements.ROUTES:
+            citation.update(market_statements.citation(source))
+            citation["url"] = citation["source_url"]
         body["citations"].append(citation)
     body["claims"].append({"text": text, "passage_ids": [s["id"] for s in sources]})
 
@@ -189,7 +192,7 @@ def _qualifications(db, body, cutoff):
             )
 
 
-def _numbers(db, listing, *, metric=None, end=None, before=None, cutoff=None, role="actual", limit=40):
+def _numbers(db, listing, *, metric=None, end=None, before=None, cutoff=None, role="actual", limit=40, document=None):
     """Select by financial semantics before limiting, using the same as-of edition boundary as search."""
     clauses = [
         "d.instrument_id=?",
@@ -198,6 +201,9 @@ def _numbers(db, listing, *, metric=None, end=None, before=None, cutoff=None, ro
         "json_extract(p.financial,'$.role')=?",
     ]
     args = [listing["id"], int(is_fixture(db)), role]
+    if document is not None:
+        clauses.append("p.document_id=?")
+        args.append(document)
     for field, value in (("metric", metric), ("period_end", end)):
         if value:
             clauses.append(f"json_extract(p.financial,'$.{field}')=?")
@@ -337,10 +343,7 @@ def freeze_expectation(db, version, passage_id, *, value=None, start=None, end=N
         return ident
 
 
-def _expectations(db, event, listing, source, body):
-    saved = db.execute(
-        "SELECT * FROM method_expectations WHERE event_id=? ORDER BY commit_seq", (event["event_id"],)
-    ).fetchall()
+def _release_boundary(event, source):
     boundary = _boundary(event)
     if event["state"] == "occurred" and source.get("financial"):
         limits = [
@@ -353,11 +356,188 @@ def _expectations(db, event, listing, source, body):
             if v
         ]
         boundary = min(limits) if limits else None
+    return boundary
+
+
+def prepared_release(db, listing, source_ref, release_day):
+    """Resolve a prepared day-precision event only from its own comparable pre-release freeze."""
+    source = evidence.get(db, listing["id"], source_ref, fixture=is_fixture(db))
+    if not evidence.supports_actual(source.get("financial") or {}, listing["cik"]):
+        return None
+    boundary = _release_boundary({"state": "occurred", "occurred_at": release_day, "precision": "day"}, source)
+    if not boundary or not source["published_at"]:
+        return None
+    rows = db.execute("""
+        SELECT e.id,e.source_ref AS schedule_ref,x.kind,x.fact,x.source_ref FROM event_versions e
+        JOIN method_expectations x ON x.event_version_id=e.id AND x.instrument_id=e.instrument_id
+        JOIN evidence_passages p ON p.id=x.source_ref JOIN documents d ON d.id=p.document_id
+        JOIN evidence_passages schedule ON schedule.id=e.source_ref JOIN documents sd ON sd.id=schedule.document_id
+        WHERE e.instrument_id=? AND e.kind='earnings_release' AND e.state='confirmed' AND e.precision='day'
+          AND e.scheduled_start=? AND (e.scheduled_end IS NULL OR e.scheduled_end=e.scheduled_start)
+          AND NOT EXISTS(SELECT 1 FROM event_versions n WHERE n.supersedes=e.id)
+          AND x.kind IN ('issuer_guidance','street_consensus','pre_release_estimate','model_estimate')
+          AND x.captured_at<? AND x.source_as_of<? AND d.received_at<? AND sd.received_at<? AND schedule.available_at<?
+          AND sd.origin IN ('issuer','issuer_news','msft_release','sec_filing','historical_filing')
+    """, (listing["id"], release_day, boundary, boundary, boundary, boundary, boundary))
+    matches = set()
+    for row in rows:
+        baseline = evidence.get(db, listing["id"], row["source_ref"], fixture=is_fixture(db))
+        fact = baseline.get("financial")
+        if (not fact or row["kind"] != fact.get("role") or json.loads(row["fact"]) != fact
+                or not evidence.still_supported(db, baseline, boundary)):
+            continue
+        schedule = evidence.get(db, listing["id"], row["schedule_ref"], boundary, fixture=is_fixture(db))
+        if not evidence.still_supported(db, schedule, boundary):
+            continue
+        try:
+            evidence.compare_current({**source, "published_at": boundary}, baseline, "actual_vs_expectation")
+        except ValueError:
+            continue
+        matches.add(row["id"])
+        if len(matches) > 1:
+            return None
+    return next(iter(matches), None)
+
+
+def _preliminary_release(db, event, listing, boundary):
+    """Read the prior edition of this exact event before treating final results as news."""
+    if not event["supersedes"] or not boundary:
+        return None
+    previous = _event(db, event["supersedes"], current=False)
+    if previous["event_id"] != event["event_id"] or previous["instrument_id"] != listing["id"]:
+        return None
+    refs = db.execute(
+        """SELECT p.id FROM evidence_passages p WHERE p.document_id=(
+               SELECT document_id FROM evidence_passages WHERE id=?)
+           AND p.financial IS NULL AND p.available_at<? AND lower(p.text) LIKE '%preliminary%'
+           ORDER BY p.locator,p.id LIMIT 4""", (previous["source_ref"], boundary)
+    )
+    for ref, in refs:
+        p = evidence.get(db, listing["id"], ref, boundary, fixture=is_fixture(db))
+        if (p["origin"] in {"issuer", "issuer_news", "historical_filing", "sec_filing", "msft_release"}
+                and instant(p["received_at"]) < boundary and evidence.still_supported(db, p, boundary)
+                and re.search(r"\b(?:revenue|earnings|financial results)\b", p["text"], re.I)):
+            return p
+    return None
+
+
+def frozen_comparison(db, context):
+    """Find one attributed local comparator for the requested reporting observation."""
+    from . import assessment
+
+    intent = assessment.objective(context["question"])
+    if ("historical_consensus" not in intent.checks
+            or not intent.bindings_complete or len(intent.requirements) != 1):
+        return None
+    listing, cutoff = context["instrument"], context["cutoff"]
+    metric, period = intent.requirements[0]
+    matches = [
+        p for p in _numbers(db, listing, metric=metric, cutoff=cutoff)
+        if assessment.matches_requirement(p["financial"], intent, metric, period)
+    ]
+    if not matches:
+        return None
+    actual = matches[0]
+    end = actual["financial"]["period_end"]
+    if sum(p["financial"]["period_end"] == end for p in matches) != 1:
+        return None
+    if cutoff and instant(actual["received_at"]) > cutoff:
+        return None
+    event_rows = db.execute(
+        """SELECT e.* FROM event_versions e JOIN evidence_passages p ON p.id=e.source_ref
+           JOIN commits c ON c.seq=e.commit_seq
+           WHERE e.instrument_id=? AND p.document_id=? AND e.state='occurred'
+           AND (? IS NULL OR c.committed_at<=?)
+           AND e.kind IN ('earnings_release','earnings_call','earnings','financial_filing')
+           AND NOT EXISTS(SELECT 1 FROM event_versions n JOIN commits nc ON nc.seq=n.commit_seq
+                          WHERE n.event_id=e.event_id AND n.commit_seq>e.commit_seq
+                          AND (? IS NULL OR nc.committed_at<=?))""",
+        (listing["id"], actual["document_id"], cutoff, cutoff, cutoff, cutoff),
+    ).fetchall()
+    if len(event_rows) != 1:
+        return None
+    event = dict(event_rows[0])
+    boundary = _release_boundary(event, actual)
+    if not boundary or not actual["published_at"] or not _boundary(event):
+        return None
+    if cutoff and max(_boundary(event), _published_lower_bound(actual["published_at"])) > cutoff:
+        return None
+    found = {}
+    rows = db.execute(
+        "SELECT * FROM method_expectations WHERE event_id=? AND kind!='operator_scenario' ORDER BY commit_seq",
+        (event["event_id"],),
+    )
+    for row in rows:
+        if max(instant(row["captured_at"]), instant(row["source_as_of"])) >= boundary:
+            continue
+        p = evidence.get(db, listing["id"], row["source_ref"], fixture=is_fixture(db))
+        if (json.loads(row["fact"]) != p["financial"] or not p["financial"]
+                or p["financial"]["role"] != row["kind"] or not evidence.still_supported(db, p, cutoff)):
+            continue
+        try:
+            evidence.compare_current({**actual, "published_at": boundary}, p, "actual_vs_expectation")
+        except ValueError:
+            continue
+        found.setdefault(row["kind"], {})[p["id"]] = row["id"]
+    for role in ("street_consensus", "issuer_guidance", "pre_release_estimate", "model_estimate"):
+        candidates = found.get(role, {})
+        if len(candidates) != 1:
+            continue
+        baseline, expectation = next(iter(candidates.items()))
+        pair = {
+            "event_version": event["id"], "expectation_id": expectation, "release_cutoff": boundary,
+            "actual": actual["id"], "baseline": baseline, "baseline_role": role,
+        }
+        preliminary = _preliminary_release(db, event, listing, boundary)
+        if preliminary and evidence.still_supported(db, preliminary, cutoff):
+            pair["preliminary_ref"] = preliminary["id"]
+        return pair
+    return None
+
+
+def issuer_range(comparison, source):
+    """Qualify a midpoint delta only when the exact issuer passage states the band."""
+    fact = source.get("financial") or {}
+    if (comparison["baseline_role"] != "issuer_guidance" or fact.get("role") != "issuer_guidance"
+            or fact.get("metric") != "revenue" or fact.get("currency") != "USD"):
+        return None
+    match = re.fullmatch(
+        r"\s*Revenue is expected to be \$([\d]{1,12}(?:\.\d{1,8})?) (million|billion), "
+        r"plus or minus (\d{1,2}(?:\.\d{1,6})?)%\.\s*", source["text"], re.I,
+    )
+    if not match or comparison["unit"] != fact["unit"]:
+        return None
+    quote = Decimal(match[1]).scaleb(evidence.MONEY_SCALES[match[2].lower()])
+    midpoint = Decimal(comparison["baseline_value"])
+    try:
+        scale = evidence._money_scale(fact)
+    except ValueError:
+        return None
+    if midpoint <= 0 or midpoint.scaleb(scale) != quote:
+        return None
+    width = midpoint * Decimal(match[3]) / 100
+    lower, upper = midpoint - width, midpoint + width
+    value = Decimal(comparison["current_value"])
+    position = "below" if value < lower else "above" if value > upper else "within"
+    return {
+        "method": "issuer_revenue_range.v1", "source_ref": source["id"], "tolerance_percent": match[3],
+        "lower": format(lower, "f"), "upper": format(upper, "f"), "unit": comparison["unit"],
+        "position": position,
+        "description": f"Actual revenue was {position} the issuer's range of {lower:f}–{upper:f} {comparison['unit']} (midpoint ±{match[3]}%).",
+    }
+
+
+def _expectations(db, event, listing, source, body):
+    saved = db.execute(
+        "SELECT * FROM method_expectations WHERE event_id=? ORDER BY commit_seq", (event["event_id"],)
+    ).fetchall()
+    boundary = _release_boundary(event, source)
     body["expectations"] = []
     for row in saved:
         fact = json.loads(row["fact"])
         p = _get(db, listing, row["source_ref"], current=False)
-        frozen = bool(boundary and max(row["captured_at"], row["source_as_of"]) < boundary)
+        eligible_at = max(instant(v) for v in (row["captured_at"], row["source_as_of"], p["received_at"]))
+        frozen = bool(boundary and eligible_at < boundary)
         body["expectations"].append(
             {
                 "id": row["id"],
@@ -365,6 +545,7 @@ def _expectations(db, event, listing, source, body):
                 "kind": row["kind"],
                 "captured_at": row["captured_at"],
                 "as_of": row["source_as_of"],
+                "source_received_at": p["received_at"],
                 "fact": fact,
                 "pre_event": frozen,
                 "source_ref": p["id"],
@@ -385,14 +566,14 @@ def _expectations(db, event, listing, source, body):
         baseline = {
             **p,
             "id": row["id"],
-            "available_at": max(row["source_as_of"], row["captured_at"]),
+            "available_at": eligible_at,
             "financial": {
                 **fact,
                 "role": "model_estimate" if row["kind"] == "operator_scenario" else row["kind"],
             },
         }
         try:
-            result = evidence.compare({**source, "published_at": boundary}, baseline, "actual_vs_expectation")
+            result = evidence.compare_current({**source, "published_at": boundary}, baseline, "actual_vs_expectation")
         except ValueError:
             body["gaps"].append(f"{label} {row['kind']} has no matching actual on the same period and basis.")
             continue
@@ -400,13 +581,21 @@ def _expectations(db, event, listing, source, body):
             baseline_role=row["kind"], expectation_id=row["id"], source_passage_ids=[source["id"], p["id"]]
         )
         body["calculations"].append(result)
+        band = issuer_range(result, p)
+        if band:
+            result["issuer_range"] = band
+            _claim(body, band["description"], source, p)
         _claim(
             body,
             f"The reported amount differs from the {label.lower()} {row['kind'].replace('_', ' ')} by {result['difference']} {result['unit']}.",
             source,
             p,
         )
-    if not any(x["kind"] == "street_consensus" and x["pre_event"] for x in body["expectations"]):
+    if event["state"] == "occurred":
+        comparable_consensus = any(x.get("baseline_role") == "street_consensus" for x in body["calculations"])
+    else:
+        comparable_consensus = any(x["kind"] == "street_consensus" and x["pre_event"] for x in body["expectations"])
+    if not comparable_consensus:
         body["gaps"].append("A frozen pre-release Street consensus on the same basis is unavailable.")
     if saved and not any(x["pre_event"] for x in body["expectations"]):
         body["gaps"].append("The stored expectations have no verified pre-event capture.")
@@ -415,15 +604,14 @@ def _expectations(db, event, listing, source, body):
 def _trend(db, listing, current, body, cutoff=None):
     if not current or not evidence.supports_actual(current.get("financial") or {}, listing["cik"]):
         return
-    for other in _numbers(
-        db,
-        listing,
-        metric=current["financial"]["metric"],
-        before=current["financial"]["period_start"],
-        cutoff=cutoff,
-    ):
+    period = {"metric": current["financial"]["metric"], "before": current["financial"]["period_start"]}
+    # A release can first disclose a restated comparator alongside the actual.
+    # Use the release edition for that comparator, never for a pre-event expectation.
+    same_release = _numbers(db, listing, **period, cutoff=current["available_at"], document=current["document_id"])
+    earlier = _numbers(db, listing, **period, cutoff=cutoff)
+    for other in sorted([*same_release, *earlier], key=lambda p: p["financial"]["period_end"], reverse=True):
         try:
-            result = evidence.compare(current, other, "period_trend")
+            result = evidence.compare_current(current, other, "period_trend")
         except ValueError:
             continue
         body["calculations"].append(result)
@@ -511,7 +699,7 @@ def _time_span(event):
 def event_report(
     db, event_version_id, *, goal_id=None, objective="", focus=None, request_key=None, instrument_id=None
 ):
-    from . import exposure
+    from . import exposure, monitor_research
 
     if focus and focus not in FOCI:
         raise ValueError("Unknown event investigation focus.")
@@ -570,6 +758,15 @@ def event_report(
         source = _get(db, event_listing, event["source_ref"], current=False)
         body = _body()
         body.update(event=event, objective=objective, focus=focus)
+        if objective:
+            from . import guidance
+            body["guidance"] = guidance.interpret(
+                objective, origin="standing_goal" if goal_id else "user_request", method_version=method,
+                goal_ref=goal_id,
+            )
+            for premise in body["guidance"]["premises"]:
+                body["alternatives"].append(premise["qualification"])
+            body["next_observations"].extend(body["guidance"]["next_checks"])
         time = _time_span(event)
         company = event_listing.get("company_name") or event_listing["ticker"]
         title = f"{company} {event['kind'].replace('_', ' ')}"
@@ -589,8 +786,20 @@ def event_report(
         elif calendar:
             title = calendar["title"] + (f" · relevance to {listing['ticker']}" if not direct else "")
             summary = f"{calendar['title']} is {event['state']}, {time}."
+            if source["origin"] in market_statements.ROUTES:
+                summary = source["text"]
+                from . import goals
+                plan = db.execute("SELECT scope FROM goal_plans WHERE goal_id=? AND ended_at IS NULL",
+                                  (goal_id,)).fetchone()
+                scope = goals.listings(db, plan["scope"]) if plan else [listing]
+                body["verified_watchlist_mentions"] = market_statements.named_listings(scope, source["text"])
         if source["origin"] == "issuer_news":
             summary = f"{event_listing['ticker']} published “{source['text']}” on {time}."
+        if source["origin"] == monitor_research.ORIGIN:
+            title, summary = source["title"], source["text"]
+            body["next_observations"].append(
+                "Compare the next source update with this dated observation before attributing a cause or impact."
+            )
         _claim(body, summary, source)
         if calendar and direct:
             body["relevance"] = calendar["relevance"]
@@ -608,7 +817,7 @@ def event_report(
             body["next_observations"].append(
                 "Check the issuing calendar for a confirmed replacement or explicit cancellation before preparing against the earlier date."
             )
-        if not source.get("financial") and source["origin"] != "issuer_news":
+        if not source.get("financial") and source["origin"] not in ("issuer_news", monitor_research.ORIGIN):
             _claim(body, source["text"], source)
         if not evidence.still_supported(db, source, None):
             body["gaps"].append(
@@ -632,6 +841,10 @@ def event_report(
         if direct and (earnings or focus == "expectations"):
             _expectations(db, event, listing, source, body)
             if earnings and event["state"] == "occurred":
+                preliminary = _preliminary_release(db, event, listing, _release_boundary(event, source))
+                if preliminary:
+                    body["preliminary_ref"] = preliminary["id"]
+                    _claim(body, f"Earlier preliminary disclosure ({preliminary['published_at']}): {preliminary['text']}", preliminary)
                 _trend(db, listing, source, body, cutoff=context_cutoff)
         if approved or focus == "exposure" or "policy" in event["kind"]:
             _exposures(db, listing, min(now(), _boundary(event) or now()), body, approved)
@@ -646,7 +859,12 @@ def event_report(
             body["next_observations"].append(
                 "Compare the published policy statement and implementation note with the scheduled meeting."
             )
-        if focus == "expectations":
+        if source["origin"] in market_statements.ROUTES:
+            body["next_observations"].append(
+                "Check the publisher's qualification, dated digital-asset and security-provider disclosures, "
+                "and time-aligned stock and benchmark prices before attributing a market move."
+            )
+        elif focus == "expectations":
             body["next_observations"].append(
                 "Retrieve the dated outlook or consensus and reconcile units, fiscal period and reporting basis at the next release."
             )
@@ -769,7 +987,7 @@ def peer(db, instrument_id, current_id, peer_id, baseline_id):
             current["financial"] or {}, listing["cik"]
         ) or not evidence.supports_actual(baseline["financial"] or {}, peer_listing["cik"]):
             raise ValueError("Choose an actual observation for each verified issuer.")
-        result = evidence.compare(current, baseline, "peer_comparison")
+        result = evidence.compare_current(current, baseline, "peer_comparison")
         body = _body()
         body["calculations"].append(result)
         summary = (
@@ -1365,7 +1583,7 @@ def evaluate_cohort(db, cohort_id):
                 result = (
                     _price_change(outcome, baseline)
                     if is_price
-                    else evidence.compare(outcome, baseline, "period_trend")
+                    else evidence.compare_current(outcome, baseline, "period_trend")
                 )
             except ValueError as exc:
                 row.update(status="excluded", reason=str(exc))
@@ -1436,7 +1654,7 @@ def evaluate_cohort(db, cohort_id):
         )
 
 
-def dashboard(db, instrument_id=None):
+def dashboard(db, instrument_id=None, *, event_id=None):
     roster = universe.universe(db)["instruments"]
     listing = universe.instrument(db, instrument_id) if instrument_id else (roster[0] if roster else None)
     view = {
@@ -1445,6 +1663,7 @@ def dashboard(db, instrument_id=None):
         "financials": [],
         "events": [],
         "reports": [],
+        "event_filter": event_id,
         "cohorts": [],
         "metrics": METRICS,
         "peer_financials": [],
@@ -1475,8 +1694,9 @@ def dashboard(db, instrument_id=None):
     view["reports"] = [
         export(db, r["id"])
         for r in db.execute(
-            "SELECT id FROM method_reports WHERE instrument_id=? ORDER BY commit_seq DESC LIMIT 20",
-            (listing["id"],),
+            """SELECT m.id FROM method_reports m LEFT JOIN event_versions e ON e.id=m.event_version_id
+               WHERE m.instrument_id=? AND (? IS NULL OR e.event_id=?) ORDER BY m.commit_seq DESC LIMIT 20""",
+            (listing["id"], event_id, event_id),
         )
     ]
     view["cohorts"] = [
@@ -1503,7 +1723,7 @@ def action(db, action, data):
         if _event(db, version)["instrument_id"] != instrument_id:
             raise ValueError("Choose an event for this listing.")
     if action == "method-event":
-        result = event_report(db, version, focus=data.get("focus") or None)
+        result = event_report(db, version, objective=data.get("objective", ""), focus=data.get("focus") or None)
     elif action == "method-dossier":
         result = dossier(db, instrument_id)
     elif action == "method-freeze":

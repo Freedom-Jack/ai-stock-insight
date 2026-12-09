@@ -1,0 +1,53 @@
+{% macro source(c) -%}
+<li class="peer-source"><strong>{{ c.metric|replace('_',' ') }} · {{ c.value }} {{ c.unit }}</strong><br>
+{{ tr("{0} through {1} ·", c.period_start, c.period_end) }} <a href="{{ c.original_url }}">{{ tr("Original disclosure") }}</a>
+{% if c.retention=='full' %} · <a href="/sources/{{ focus.instrument_id }}/{{ c.document_id }}">{{ tr("Retained source") }}</a>{% endif %}
+<br>{{ tr("{0} · published {1} · received {2}", c.locator, c.public_at or tr('unknown'), c.received_at) }}
+<details><summary>{{ tr("Version and provenance") }}</summary>{{ c.provenance }} · {{ c.accession or '' }} · {{ c.version_hash }}</details></li>
+{%- endmacro %}
+<p><a href="/universe#peer-selection">{{ tr("Peer comparisons") }}</a></p>
+<h1>{{ tr("Quarterly operating comparison") }}</h1>
+<p>{{ tr("{0} · quarter ending near {1} · information held at {2}", edition.source_id, edition.quarter_end, edition.cutoff) }}</p>
+<div class="peer-layout"><div><nav class="peer-controls" aria-label="{{ tr("Rank companies by") }}">
+{% for key,label in [('growth','Revenue growth'),('margin','Operating margin improvement')] %}
+<a {% if metric==key %}aria-current="page"{% endif %} href="?metric={{ key }}{% if focus %}&amp;selected={{ focus.instrument_id }}{% endif %}">{{ tr(label) }}</a>{% endfor %}</nav>
+<p>{{ tr("{0} comparable / {1} selected.", edition.margin_comparable if metric=='margin' else edition.comparable, edition.total) }}
+{% if ordered and ordered[0].get('margin_rank' if metric=='margin' else 'rank')==1 %}
+{{ tr("Leading on this measure ·") }} {% for r in ordered if r.get('margin_rank' if metric=='margin' else 'rank')==1 %}{{ r.label }}{% if not loop.last %}, {% endif %}{% endfor %}.{% if metric=='margin' %} {{ tr("The leading margin") }} {% if ordered[0].margin.change|float<0 %}{{ tr("fell by {0} percentage points, the smallest decline in the group", ordered[0].margin.change|float|abs) }}{% elif ordered[0].margin.change|float>0 %}{{ tr("rose by {0} percentage points", ordered[0].margin.change) }}{% else %}{{ tr("was flat at displayed precision") }}{% endif %}.{% endif %}{% endif %}</p>
+<table class="peer-table"><thead><tr><th>{{ tr("Rank") }}</th><th>{{ tr("Company") }}</th><th>{{ tr("Revenue YoY") }}</th><th>{{ tr("Margin change") }}</th></tr></thead><tbody>
+{% for r in ordered %}<tr><td>{{ r.get('margin_rank' if metric=='margin' else 'rank','—') }}</td>
+<th><a {% if focus and r.instrument_id==focus.instrument_id %}aria-current="true"{% endif %} href="?metric={{ metric }}&amp;selected={{ r.instrument_id }}#company">{{ r.label }}</a></th>
+<td><a href="?metric=growth&amp;selected={{ r.instrument_id }}#evidence">{{ r.growth ~ '%' if r.rank else tr('Missing') }}</a></td>
+<td><a href="?metric=margin&amp;selected={{ r.instrument_id }}#evidence">{{ r.margin.change ~ tr(' pp') if r.margin else tr('Missing') }}</a></td></tr>{% endfor %}
+</tbody></table>
+<details><summary>{{ tr("Scope, denominator and method") }}</summary><p>{{ tr("List version {0}, accepted {1}. Original order", edition.snapshot_id, edition.accepted_at) }}
+{% for r in edition.rows|sort(attribute='position') %}{{ r.label }}{% if not loop.last %}, {% endif %}{% endfor %}{{ tr(".\nThe two measures use the same selected group, comparable standalone US GAAP quarters and unrounded ranks. Ties share their place.\nRevenue growth is 100 × (current / prior-year revenue − 1). Operating margin is 100 × operating income / positive revenue, or a comparable directly reported consolidated margin. Improvement is the difference in percentage points. Operating comparisons of nonfinancial companies leave valuation and position sizing open.") }}</p></details>
+</div>{% if focus %}<section id="company" class="peer-inspector"><div class="rubric">{{ tr("Selected company") }}</div><h2>{{ focus.label }}</h2>
+{% if focus.industry_scope %}<small>{{ focus.industry_scope }}</small>{% endif %}
+{% if focus.margin and focus.rank %}<p>{% if focus.growth|float>0 and focus.margin.change|float<0 %}{{ tr("Revenue grew while operating margin fell. Check operating costs and the acquisition note to distinguish cost pressure from changes in the business mix.") }}
+{% elif focus.growth|float<=0 and focus.margin.change|float>0 %}{{ tr("Operating margin improved despite flat or lower revenue. Check whether recurring cost reductions or a one-time item explain the improvement.") }}
+{% elif focus.rank>1 and focus.margin_rank==1 and focus.margin.change|float>0 %}{{ tr("This company leads on margin improvement while a peer grew sales faster. Check the expense bridge for recurring and one-time effects.") }}
+{% elif focus.margin_rank==1 and focus.margin.change|float<0 %}{{ tr("Operating margin declined by {0} percentage points. It ranked first because peers had equal or larger declines. Check which operating expenses rose relative to sales.", focus.margin.change|float|abs) }}
+{% else %}{{ tr("Revenue changed by {0}%, and operating margin changed by {1} percentage points. Review the expense bridge for recurring and one-time effects.", focus.growth, focus.margin.change) }}{% endif %}</p>
+{% else %}<p>{{ tr("{0} The missing evidence limits this comparison.", focus.gap or focus.margin_gap) }}</p>{% endif %}
+<section id="evidence"><h3>{{ tr("Reported figures") }}</h3>
+{% if metric=='margin' %}{% if focus.margin %}<p>{{ tr("Current {0}% · prior year {1}% · change {2} pp.", focus.margin.current.percent, focus.margin.prior.percent, focus.margin.change) }}</p>
+{% for p in [focus.margin.current,focus.margin.prior] %}<ul>{% for c in p.inputs %}{{ source(c) }}{% endfor %}</ul>{% endfor %}
+{% else %}<p>{{ focus.margin_gap }}</p>{% endif %}
+{% else %}{% if focus.rank %}<p>{{ tr("Revenue growth {0}%.", focus.growth) }}</p><ul>{{ source(focus.current) }}{{ source(focus.prior) }}</ul>
+{% else %}<p>{{ focus.gap }}</p>{% endif %}{% endif %}</section></section>{% endif %}</div>
+{% if focus %}
+<section id="review"><h2>{{ tr("Continue researching {0}", focus.label) }}</h2>
+<p><a href="/portfolio/funding?source={{ edition.id }}&amp;subject={{ focus.instrument_id }}">{{ tr("Compare funding for {0} in a private portfolio", focus.label) }}</a></p>
+{% for w in reviews if w.instrument_id==focus.instrument_id %}<article>
+<p>{{ tr("Operating margin ≥ {0}% · {1}.", w.threshold, tr('Cancelled') if w.cancelled_at else tr('Monitoring revisions') if w.first_period else tr('Waiting for a subsequent quarter')) }}</p>
+{% if w.personal_reason %}<p><strong>{{ tr("Your Journal reason") }}</strong> · {{ w.personal_reason }}</p>{% endif %}
+{% if w.reason %}<p>{{ w.reason }}</p>{% endif %}<a href="/questions/{{ w.question }}/{{ w.edition }}">{{ tr("Open this research question") }}</a> · <a href="/cases/{{ w.case_id }}">{{ tr("Case and Journal") }}</a>
+{% if not w.cancelled_at %}<form method="post" action="/actions/cancel-selection">{{ token() }}<input type="hidden" name="watch" value="{{ w.id }}"><button>{{ tr("Cancel condition") }}</button></form>{% endif %}</article>{% endfor %}
+{% if focus.cik %}<details><summary>{{ tr("Adopt a question and review condition") }}</summary>
+<form method="post" action="/actions/adopt-selection">{{ token() }}<input type="hidden" name="key" value="{{ request_key }}">
+<input type="hidden" name="selection" value="{{ edition.id }}"><input type="hidden" name="listing" value="{{ focus.instrument_id }}">
+<label>{{ tr("Research question (optional)") }}<input name="question" maxlength="600"></label>
+<label>{{ tr("Your reason (private Journal, optional)") }}<textarea name="reason" maxlength="3000"></textarea></label>
+<label>{{ tr("Review the first subsequent comparable quarter with operating margin at or above (%)") }}<input required name="threshold" type="number" step="0.000001"></label>
+<button>{{ tr("Save review condition") }}</button></form></details>{% endif %}</section>{% endif %}

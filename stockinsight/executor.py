@@ -73,10 +73,10 @@ _FUNCTIONS = {
         _object({"provider": {"type": "string", "enum": ["issuer", "sec", "issuer_news", "msft_release"]}}),
     ),
     "compare_financials": (
-        "Compute a compatible period trend from two observed passage IDs.",
-        _object({"kind": {"type": "string", "enum": ["period_trend"]}, "current": TEXT, "baseline": TEXT}),
+        "Compute a period trend or the actual versus the sourced comparator selected by historical_consensus.",
+        _object({"kind": {"type": "string", "enum": ["period_trend", "actual_vs_expectation", "net_margin", "margin_change"]}, "current": TEXT, "baseline": TEXT}),
     ),
-    "historical_consensus": ("Check for defensible historical Street consensus.", _object({})),
+    "historical_consensus": ("Find a frozen Street comparator or a labelled fallback. Read its source IDs and use compare_financials with actual_vs_expectation.", _object({})),
     "price_context": (
         "Check the availability, interval, session and delay for the price premise.",
         _object({}),
@@ -299,6 +299,10 @@ def _run(question, context, call, config, runtime):
         "method": context["method"],
         "cutoff": context.get("cutoff"),
         "required_checks": context.get("required_checks", []),
+        "research_guidance": {
+            key: context["guidance"][key] for key in ("interpreted_goal", "premises", "next_checks", "task_mode")
+            if key in context.get("guidance", {})
+        },
         "requested_metrics": objective.metrics,
         "requested_periods": objective.periods,
         "requirements": objective.requirements,

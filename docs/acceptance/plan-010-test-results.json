@@ -1,0 +1,1642 @@
+{
+  "round": 10,
+  "status": "verified",
+  "inputs_sha256": "d87fc8c374083bcacf740d821cd734f76fa9d3e8ec19c7163a9ab2e3c110dcd0",
+  "formal_candidate": {
+    "named": [
+      "stockinsight/db.py",
+      "stockinsight/evidence.py",
+      "stockinsight/forecast_review.py",
+      "stockinsight/forecast_sources.py",
+      "stockinsight/monitor.py",
+      "stockinsight/providers.py",
+      "stockinsight/selection.py",
+      "stockinsight/templates/desk.html",
+      "stockinsight/templates/forecasts.html",
+      "stockinsight/templates/journal.html",
+      "stockinsight/templates/selection.html",
+      "stockinsight/web.py",
+      "tests/test_forecast_review.py"
+    ],
+    "named_sha256": "0275f9ee950879c8fae3242833b460a57e10bac36b9c8fc2d32e5e6281791d5e",
+    "declared_match": true,
+    "manifest_sha256": "40ba0a18fe0efa6db65720ac1154e6c1ad2fedd2835057a9735d1c9b96e13cf9",
+    "manifest_files": 231,
+    "guided_fixture_sha256": "67365a3cd492d78e559c20fbff012de1b8e33f253d6fa9b328b9f42b62ccfd4f"
+  },
+  "native_suite": {
+    "run": 419,
+    "passed": 416,
+    "skipped": 3,
+    "seconds": "133.229",
+    "skip_reason": "Three signed-in Windows desktop tray opt-in tests."
+  },
+  "apple": {
+    "fixture_scope": "Isolated ordinary retrospective study, simulated server time only for historical worker dispatch, all notes verification-author. No real forecast score.",
+    "primary_evidence": {
+      "measures": {
+        "target": {
+          "operating_income_usd_million": 29589,
+          "revenue_usd_million": 95359,
+          "exact_expression": "100*29589/95359",
+          "margin_pct": "31.02905861009448505122746673"
+        },
+        "year_ago": {
+          "operating_income_usd_million": 27900,
+          "revenue_usd_million": 90753,
+          "exact_expression": "100*27900/90753",
+          "margin_pct": "30.74278536246735645102641235"
+        },
+        "preceding_q1": {
+          "operating_income_usd_million": 42832,
+          "revenue_usd_million": 124300,
+          "exact_expression": "100*42832/124300",
+          "margin_pct": "34.45856798069187449718423170"
+        },
+        "six_months": {
+          "operating_income_usd_million": 72421,
+          "revenue_usd_million": 219659,
+          "exact_expression": "100*72421/219659",
+          "margin_pct": "32.96973945979905216722283175"
+        }
+      },
+      "bounds": {
+        "release_day_only": "2025-05-01",
+        "published_by_exact_utc": "2025-05-01T20:30:21Z",
+        "quarterly_filed_utc": "2025-05-02T10:00:46Z",
+        "note": "Apple newsroom metadata records day precision. The attached financials were public by SEC receipt of the earlier 8-K. This is an upper bound, not proof of the first earlier publication."
+      },
+      "sec_8k": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/0000320193-25-000055-index.htm",
+      "sec_exhibit": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+      "sec_10q": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000057/0000320193-25-000057-index.htm",
+      "apple_pdf": {
+        "url": "https://www.apple.com/newsroom/pdfs/fy2025-q2/FY25_Q2_Consolidated_Financial_Statements.pdf",
+        "final_url": "https://www.apple.com/newsroom/pdfs/fy2025-q2/FY25_Q2_Consolidated_Financial_Statements.pdf",
+        "http": 200,
+        "request_at_utc": "2026-12-01T10:50:42.013093+00:00",
+        "response_s": 0.29,
+        "kind": "application/pdf",
+        "bytes": 3147962,
+        "sha256": "e333dd821d9ef827e82d8e0b696493a127c4ee171ea63aca3a80dc1dfea60e89"
+      },
+      "publisher_mirror": {
+        "url": "https://d18rn0p25nwr6d.cloudfront.net/CIK-0000320193/6ad80f25-db8d-4654-8bde-fe9506cca650.html",
+        "final_url": "https://d18rn0p25nwr6d.cloudfront.net/CIK-0000320193/6ad80f25-db8d-4654-8bde-fe9506cca650.html",
+        "actual_request_utc": "2026-12-01T10:56:20.580000+00:00",
+        "http": 200,
+        "bytes": 202454,
+        "sha256": "93123d1be048eeebf85c41be3d4e4b63e315d4a1969bfcbb409a4343d827014a"
+      },
+      "reconstructed_transport": {
+        "issuer_full_html": "93123d1be048eeebf85c41be3d4e4b63e315d4a1969bfcbb409a4343d827014a",
+        "cover_values": {
+          "EntityCentralIndexKey": "0000320193",
+          "DocumentType": "8-K",
+          "DocumentPeriodEndDate": "2025-05-01",
+          "EntityRegistrantName": "Apple Inc."
+        },
+        "cover_xbrl_member": "aapl-20250501_htm.xml",
+        "transformation": "Split at complete publisher EFX component boundaries, restore the SEC filename for the exhibit link and the same accession's four DEI fields in the cover. All exhibit tables remain verbatim.",
+        "components": [
+          {
+            "component": "cover",
+            "sha256": "55419e196ec31f26dad33fb5efc0aeb5e8ff5112db78a4e329d06dc6fcea9666",
+            "bytes": 32854
+          },
+          {
+            "component": "exhibit",
+            "sha256": "64e4fa2834db6651ec3900aaa062e7b5a161ea1dd1cecd43c146cac2dadb24d1",
+            "bytes": 167919
+          }
+        ]
+      }
+    },
+    "preformal_known_attachment_unavailable": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": true,
+      "losses": [
+        "9/100",
+        "9/64"
+      ],
+      "delta": "-993059/953590000",
+      "eligibility": [
+        "first eligible"
+      ],
+      "first_announcement": {
+        "public": "2025-05-02T10:00:46.000000Z",
+        "low": "2025-05-02T10:00:46.000000Z",
+        "high": "2025-05-02T10:00:46.000000Z",
+        "received": "2025-05-02T16:00:02.000000Z",
+        "rate": "2958900/95359",
+        "inputs": [
+          {
+            "accession": "0000320193-25-000057",
+            "document_id": "doc_7b1db193dd41367548224567",
+            "effective_public_at": "2025-05-02T10:00:46.000000Z",
+            "id": "passage_2e2aa60a1199a6c265e02441",
+            "listing": "ins_c6a1393e316bf8b0851b90a0",
+            "locator": "/units/USD/216/val",
+            "metric": "operating_income",
+            "normalized_value": "29589000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000057/0000320193-25-000057-index.htm",
+            "period_end": "2025-03-29",
+            "period_start": "2024-12-29",
+            "provenance": "Captured primary source",
+            "public_at": "2025-05-02T10:00:46.000000Z",
+            "received_at": "2025-05-02T16:00:02.000000Z",
+            "retention": "full",
+            "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000320193/us-gaap/OperatingIncomeLoss.json",
+            "unit": "USD",
+            "value": "29589000000",
+            "version_hash": "08079dff7304d13a5c1fd492ac8c47522c93e12d474f90a132d677a8b46f9c94"
+          },
+          {
+            "accession": "0000320193-25-000057",
+            "document_id": "doc_e24fcdb0ea62e7c4fb7998c2",
+            "effective_public_at": "2025-05-02T10:00:46.000000Z",
+            "id": "passage_d5ec7fb7d7b0525148b22a26",
+            "listing": "ins_c6a1393e316bf8b0851b90a0",
+            "locator": "/units/USD/99/val",
+            "metric": "revenue",
+            "normalized_value": "95359000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000057/0000320193-25-000057-index.htm",
+            "period_end": "2025-03-29",
+            "period_start": "2024-12-29",
+            "provenance": "Captured primary source",
+            "public_at": "2025-05-02T10:00:46.000000Z",
+            "received_at": "2025-05-02T16:00:00.000000Z",
+            "retention": "full",
+            "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000320193/us-gaap/RevenueFromContractWithCustomerExcludingAssessedTax.json",
+            "unit": "USD",
+            "value": "95359000000",
+            "version_hash": "ad90973ab3265412936545820adf1a540e544815c286d92da5811cc9a6182665"
+          }
+        ]
+      },
+      "revisions": [
+        {
+          "id": "verdict_f6deeafa32fadc4ac55ff17f",
+          "stamp": "2025-05-02T16:00:06.000000Z",
+          "recorded": "2025-05-02T16:00:06.000000Z"
+        }
+      ]
+    },
+    "formal_later_filing_only": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": true,
+      "losses": [
+        "289/400",
+        "9/64"
+      ],
+      "delta": "-8977/9535900",
+      "eligibility": [
+        "first eligible",
+        "later version",
+        "later version",
+        "later version"
+      ],
+      "first_announcement": {
+        "public": "2025-05-02T10:00:46.000000Z",
+        "low": "2025-05-02T10:00:46.000000Z",
+        "high": "2025-05-02T10:00:46.000000Z",
+        "received": "2025-05-02T16:00:02.000000Z",
+        "rate": "2958900/95359",
+        "inputs": [
+          {
+            "accession": "0000320193-25-000057",
+            "document_id": "doc_b6b7e7f508bfac3d9bcec690",
+            "effective_public_at": "2025-05-02T10:00:46.000000Z",
+            "id": "passage_60fa212d4810e4327479e046",
+            "listing": "ins_c82d5a2577ba9f832f235a1f",
+            "locator": "/units/USD/216/val",
+            "metric": "operating_income",
+            "normalized_value": "29589000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000057/0000320193-25-000057-index.htm",
+            "period_end": "2025-03-29",
+            "period_start": "2024-12-29",
+            "provenance": "Captured primary source",
+            "public_at": "2025-05-02T10:00:46.000000Z",
+            "received_at": "2025-05-02T16:00:02.000000Z",
+            "retention": "full",
+            "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000320193/us-gaap/OperatingIncomeLoss.json",
+            "unit": "USD",
+            "value": "29589000000",
+            "version_hash": "08079dff7304d13a5c1fd492ac8c47522c93e12d474f90a132d677a8b46f9c94"
+          },
+          {
+            "accession": "0000320193-25-000057",
+            "document_id": "doc_897cbc16c1df104b26676c92",
+            "effective_public_at": "2025-05-02T10:00:46.000000Z",
+            "id": "passage_1afc1374545e3024c1258389",
+            "listing": "ins_c82d5a2577ba9f832f235a1f",
+            "locator": "/units/USD/99/val",
+            "metric": "revenue",
+            "normalized_value": "95359000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000057/0000320193-25-000057-index.htm",
+            "period_end": "2025-03-29",
+            "period_start": "2024-12-29",
+            "provenance": "Captured primary source",
+            "public_at": "2025-05-02T10:00:46.000000Z",
+            "received_at": "2025-05-02T16:00:00.000000Z",
+            "retention": "full",
+            "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000320193/us-gaap/RevenueFromContractWithCustomerExcludingAssessedTax.json",
+            "unit": "USD",
+            "value": "95359000000",
+            "version_hash": "ad90973ab3265412936545820adf1a540e544815c286d92da5811cc9a6182665"
+          }
+        ]
+      },
+      "revisions": [
+        {
+          "id": "verdict_0d3e4ad39fa15a826ad3b6a8",
+          "stamp": "2025-05-02T16:00:06.000000Z",
+          "recorded": "2025-05-02T16:00:06.000000Z"
+        }
+      ]
+    },
+    "formal_outage": {
+      "state": "uncertain",
+      "outcome": null,
+      "paired": false,
+      "losses": [
+        null,
+        null
+      ],
+      "delta": null,
+      "eligibility": [
+        "publication order uncertain"
+      ],
+      "first_announcement": null,
+      "revisions": [
+        {
+          "id": "verdict_99b60b44c70e150003ad9e44",
+          "stamp": "2025-05-03T14:00:12.000000Z",
+          "recorded": "2025-05-03T14:00:12.000000Z"
+        },
+        {
+          "id": "verdict_0fec4b2331f530b42e044352",
+          "stamp": "2025-05-02T16:00:06.000000Z",
+          "recorded": "2025-05-02T16:00:06.000000Z"
+        }
+      ]
+    },
+    "outage_jobs": [
+      {
+        "url": "https://data.sec.gov/submissions/CIK0000320193.json",
+        "state": "ok",
+        "detail": "Using the last successful source check."
+      },
+      {
+        "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+        "state": "deferred",
+        "detail": "Temporary failure retrieving the already located earnings exhibit."
+      },
+      {
+        "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/aapl-20250501.htm",
+        "state": "done",
+        "detail": "Read retained original, 0 raw cells and 1 linked releases."
+      },
+      {
+        "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000057/aapl-20250329.htm",
+        "state": "deferred",
+        "detail": "Outside the isolated financial source set."
+      }
+    ],
+    "formal_after_recovery": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": true,
+      "losses": [
+        "289/400",
+        "9/64"
+      ],
+      "delta": "-8977/9535900",
+      "eligibility": [
+        "first eligible",
+        "later version",
+        "late",
+        "late"
+      ],
+      "first_announcement": {
+        "public": "2025-05-01T20:30:21.000000Z",
+        "low": "2025-05-01T20:30:21.000000Z",
+        "high": "2025-05-01T20:30:21.000000Z",
+        "received": "2025-05-04T14:00:10.000000Z",
+        "rate": "2958900/95359",
+        "inputs": [
+          {
+            "accession": "0000320193-25-000055",
+            "document_id": "doc_f00cc02c0080eb1de2065506",
+            "effective_public_at": "2025-05-01T20:30:21.000000Z",
+            "id": "passage_dc61a64982058094a0b24f49",
+            "listing": "ins_c82d5a2577ba9f832f235a1f",
+            "locator": "statement table 1 / CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS / Three Months Ended / 2025-03-29 / column 4 / Operating income",
+            "metric": "operating_income",
+            "normalized_value": "29589000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+            "period_end": "2025-03-29",
+            "period_start": "2024-12-29",
+            "provenance": "Captured primary source",
+            "public_at": "2025-05-01T20:30:21.000000Z",
+            "received_at": "2025-05-04T14:00:10.000000Z",
+            "retention": "full",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+            "unit": "USD million",
+            "value": "29589",
+            "version_hash": "64e4fa2834db6651ec3900aaa062e7b5a161ea1dd1cecd43c146cac2dadb24d1"
+          },
+          {
+            "accession": "0000320193-25-000055",
+            "document_id": "doc_f00cc02c0080eb1de2065506",
+            "effective_public_at": "2025-05-01T20:30:21.000000Z",
+            "id": "passage_4ddcaaa0b487a9fd22d50a77",
+            "listing": "ins_c82d5a2577ba9f832f235a1f",
+            "locator": "statement table 1 / CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS / Three Months Ended / 2025-03-29 / column 4 / Total net sales (1)",
+            "metric": "revenue",
+            "normalized_value": "95359000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+            "period_end": "2025-03-29",
+            "period_start": "2024-12-29",
+            "provenance": "Captured primary source",
+            "public_at": "2025-05-01T20:30:21.000000Z",
+            "received_at": "2025-05-04T14:00:10.000000Z",
+            "retention": "full",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+            "unit": "USD million",
+            "value": "95359",
+            "version_hash": "64e4fa2834db6651ec3900aaa062e7b5a161ea1dd1cecd43c146cac2dadb24d1"
+          }
+        ]
+      },
+      "revisions": [
+        {
+          "id": "verdict_63292d6c52c5490462ac2c8d",
+          "stamp": "2025-05-04T14:00:12.000000Z",
+          "recorded": "2025-05-04T14:00:12.000000Z"
+        },
+        {
+          "id": "verdict_7d44679ea26f96830854eb3d",
+          "stamp": "2025-05-03T14:00:14.000000Z",
+          "recorded": "2025-05-03T14:00:14.000000Z"
+        },
+        {
+          "id": "verdict_0d3e4ad39fa15a826ad3b6a8",
+          "stamp": "2025-05-02T16:00:06.000000Z",
+          "recorded": "2025-05-02T16:00:06.000000Z"
+        }
+      ]
+    },
+    "formal_sole_after_public_forecast": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": false,
+      "losses": [
+        null,
+        "9/64"
+      ],
+      "delta": "-993059/953590000",
+      "eligibility": [
+        "late"
+      ],
+      "first_announcement": {
+        "public": "2025-05-01T20:30:21.000000Z",
+        "low": "2025-05-01T20:30:21.000000Z",
+        "high": "2025-05-01T20:30:21.000000Z",
+        "received": "2025-05-04T14:00:10.000000Z",
+        "rate": "2958900/95359",
+        "inputs": [
+          {
+            "accession": "0000320193-25-000055",
+            "document_id": "doc_f00cc02c0080eb1de2065506",
+            "effective_public_at": "2025-05-01T20:30:21.000000Z",
+            "id": "passage_dc61a64982058094a0b24f49",
+            "listing": "ins_c82d5a2577ba9f832f235a1f",
+            "locator": "statement table 1 / CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS / Three Months Ended / 2025-03-29 / column 4 / Operating income",
+            "metric": "operating_income",
+            "normalized_value": "29589000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+            "period_end": "2025-03-29",
+            "period_start": "2024-12-29",
+            "provenance": "Captured primary source",
+            "public_at": "2025-05-01T20:30:21.000000Z",
+            "received_at": "2025-05-04T14:00:10.000000Z",
+            "retention": "full",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+            "unit": "USD million",
+            "value": "29589",
+            "version_hash": "64e4fa2834db6651ec3900aaa062e7b5a161ea1dd1cecd43c146cac2dadb24d1"
+          },
+          {
+            "accession": "0000320193-25-000055",
+            "document_id": "doc_f00cc02c0080eb1de2065506",
+            "effective_public_at": "2025-05-01T20:30:21.000000Z",
+            "id": "passage_4ddcaaa0b487a9fd22d50a77",
+            "listing": "ins_c82d5a2577ba9f832f235a1f",
+            "locator": "statement table 1 / CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS / Three Months Ended / 2025-03-29 / column 4 / Total net sales (1)",
+            "metric": "revenue",
+            "normalized_value": "95359000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+            "period_end": "2025-03-29",
+            "period_start": "2024-12-29",
+            "provenance": "Captured primary source",
+            "public_at": "2025-05-01T20:30:21.000000Z",
+            "received_at": "2025-05-04T14:00:10.000000Z",
+            "retention": "full",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+            "unit": "USD million",
+            "value": "95359",
+            "version_hash": "64e4fa2834db6651ec3900aaa062e7b5a161ea1dd1cecd43c146cac2dadb24d1"
+          }
+        ]
+      },
+      "revisions": [
+        {
+          "id": "verdict_7225f6573217e69b292af3ab",
+          "stamp": "2025-05-04T14:00:12.000000Z",
+          "recorded": "2025-05-04T14:00:12.000000Z"
+        },
+        {
+          "id": "verdict_99b60b44c70e150003ad9e44",
+          "stamp": "2025-05-03T14:00:12.000000Z",
+          "recorded": "2025-05-03T14:00:12.000000Z"
+        },
+        {
+          "id": "verdict_0fec4b2331f530b42e044352",
+          "stamp": "2025-05-02T16:00:06.000000Z",
+          "recorded": "2025-05-02T16:00:06.000000Z"
+        }
+      ]
+    },
+    "eight_public_reports_independent": {
+      "threshold_pct": "31.03",
+      "slots": [
+        {
+          "fiscal_slot": "23q2",
+          "news": "https://www.apple.com/newsroom/2023/05/apple-reports-second-quarter-results/",
+          "pdf": "https://www.apple.com/newsroom/pdfs/FY23_Q2_Consolidated_Financial_Statements.pdf",
+          "sha256": "f282e657ee97a14723f8c82a1783d4f4535e51d16e29975fdfc5440b6bf3b8d7",
+          "start": "2023-01-01",
+          "end": "2023-04-01",
+          "revenue_million": 94836,
+          "operating_million": 28318,
+          "margin_pct": "29.85996878822388122653844532",
+          "met": false,
+          "public_by": "2023-05-04T20:30:43.000Z",
+          "accession": "0000320193-23-000063"
+        },
+        {
+          "fiscal_slot": "23q3",
+          "news": "https://www.apple.com/newsroom/2023/08/apple-reports-third-quarter-results/",
+          "pdf": "https://www.apple.com/newsroom/pdfs/fy2023-q3/FY23_Q3_Consolidated_Financial_Statements.pdf",
+          "sha256": "a659b981e5889012109df28dc04b0334031883eb983d4d95a654f5dc859e70fa",
+          "start": "2023-04-02",
+          "end": "2023-07-01",
+          "revenue_million": 81797,
+          "operating_million": 22998,
+          "margin_pct": "28.11594557257601134515935792",
+          "met": false,
+          "public_by": "2023-08-03T20:30:21.000Z",
+          "accession": "0000320193-23-000075"
+        },
+        {
+          "fiscal_slot": "23q4",
+          "news": "https://www.apple.com/newsroom/2023/11/apple-reports-fourth-quarter-results/",
+          "pdf": "https://www.apple.com/newsroom/pdfs/fy2023-q4/FY23_Q4_Consolidated_Financial_Statements.pdf",
+          "sha256": "db786041d2e0f87d77a731323a56a3baa3457750fdfe8c61d88264f1465f4234",
+          "start": "2023-07-02",
+          "end": "2023-09-30",
+          "revenue_million": 89498,
+          "operating_million": 26969,
+          "margin_pct": "30.13363427115689736083487899",
+          "met": false,
+          "public_by": "2023-11-02T20:30:32.000Z",
+          "accession": "0000320193-23-000104"
+        },
+        {
+          "fiscal_slot": "24q1",
+          "news": "https://www.apple.com/newsroom/2024/02/apple-reports-first-quarter-results/",
+          "pdf": "https://www.apple.com/newsroom/pdfs/fy2024-q1/FY24_Q1_Consolidated_Financial_Statements.pdf",
+          "sha256": "791a29ecc3f7f40936ff71f724fa1d912ee2d7589de1d10790de09e003c3f812",
+          "start": "2023-10-01",
+          "end": "2023-12-30",
+          "revenue_million": 119575,
+          "operating_million": 40373,
+          "margin_pct": "33.76374660255070039724022580",
+          "met": true,
+          "public_by": "2024-02-01T21:30:30.000Z",
+          "accession": "0000320193-24-000005"
+        },
+        {
+          "fiscal_slot": "24q2",
+          "news": "https://www.apple.com/newsroom/2024/05/apple-reports-second-quarter-results/",
+          "pdf": "https://www.apple.com/newsroom/pdfs/fy2024-q2/FY24_Q2_Consolidated_Financial_Statements.pdf",
+          "sha256": "19fe6ef8359aa55b7f0609dbbc772f1d4a572b045cd2510413cfcb7384cbd21e",
+          "start": "2023-12-31",
+          "end": "2024-03-30",
+          "revenue_million": 90753,
+          "operating_million": 27900,
+          "margin_pct": "30.74278536246735645102641235",
+          "met": false,
+          "public_by": "2024-05-02T20:30:34.000Z",
+          "accession": "0000320193-24-000067"
+        },
+        {
+          "fiscal_slot": "24q3",
+          "news": "https://www.apple.com/newsroom/2024/08/apple-reports-third-quarter-results/",
+          "pdf": "https://www.apple.com/newsroom/pdfs/fy2024-q3/FY24_Q3_Consolidated_Financial_Statements.pdf",
+          "sha256": "e435ff39122eab86559349cc7795f91d81b2a0fda8e920e258a7803be8d4573b",
+          "start": "2024-03-31",
+          "end": "2024-06-29",
+          "revenue_million": 85777,
+          "operating_million": 25352,
+          "margin_pct": "29.55570840668244401179803444",
+          "met": false,
+          "public_by": "2024-08-01T20:30:26.000Z",
+          "accession": "0000320193-24-000080"
+        },
+        {
+          "fiscal_slot": "24q4",
+          "news": "https://www.apple.com/newsroom/2024/10/apple-reports-fourth-quarter-results/",
+          "pdf": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf",
+          "sha256": "af9646018330484238d357f1168ae74194fd768f4ea9921e4b2828c88309320c",
+          "start": "2024-06-30",
+          "end": "2024-09-28",
+          "revenue_million": 94930,
+          "operating_million": 29591,
+          "margin_pct": "31.17138944485410302328031181",
+          "met": true,
+          "public_by": "2024-10-31T20:30:25.000Z",
+          "accession": "0000320193-24-000120"
+        },
+        {
+          "fiscal_slot": "25q1",
+          "news": "https://www.apple.com/newsroom/2025/01/apple-reports-first-quarter-results/",
+          "pdf": "https://www.apple.com/newsroom/pdfs/fy2025-q1/FY25_Q1_Consolidated_Financial_Statements.pdf",
+          "sha256": "b45c21d81378d635103ac213cddf853599716b42b4df4646b2f5c07e5079c748",
+          "start": "2024-09-29",
+          "end": "2024-12-28",
+          "revenue_million": 124300,
+          "operating_million": 42832,
+          "margin_pct": "34.45856798069187449718423170",
+          "met": true,
+          "public_by": "2025-01-30T21:30:23.000Z",
+          "accession": "0000320193-25-000007"
+        }
+      ],
+      "n": 8,
+      "k": 3,
+      "benchmark_probability": "0.4"
+    },
+    "actual_asof_workspace_history": {
+      "missing_ends": [
+        "2024-09-28",
+        "2023-09-30"
+      ],
+      "n": 6,
+      "k": 2,
+      "probability": "3/8"
+    }
+  },
+  "home_depot_historical": {
+    "first_longer_filing": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": true,
+      "losses": [
+        "49/100",
+        "49/64"
+      ],
+      "delta": "-2259/80434",
+      "eligibility": [
+        "first eligible",
+        "later version"
+      ],
+      "first_announcement": {
+        "public": "2024-11-18T23:28:53.000000Z",
+        "low": "2024-11-18T23:28:53.000000Z",
+        "high": "2024-11-18T23:28:53.000000Z",
+        "received": "2024-11-21T17:00:02.000000Z",
+        "rate": "541800/40217",
+        "inputs": [
+          {
+            "accession": "0000354950-24-000240",
+            "document_id": "doc_631a8bf42de3cbc8d2c59bf2",
+            "effective_public_at": "2024-11-18T23:28:53.000000Z",
+            "id": "passage_fbb01238377bbfb7b8c8cb9f",
+            "listing": "ins_c53dac31bd260cd9baf72425",
+            "locator": "/units/USD/205/val",
+            "metric": "operating_income",
+            "normalized_value": "5418000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000240/0000354950-24-000240-index.htm",
+            "period_end": "2024-10-27",
+            "period_start": "2024-07-29",
+            "provenance": "Captured primary source",
+            "public_at": "2024-11-18T23:28:53.000000Z",
+            "received_at": "2024-11-21T17:00:02.000000Z",
+            "retention": "full",
+            "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000354950/us-gaap/OperatingIncomeLoss.json",
+            "unit": "USD",
+            "value": "5418000000",
+            "version_hash": "7d7a665a8217c364453cac019d83b2e09974a670c6e7e1f2f054781e736d95ee"
+          },
+          {
+            "accession": "0000354950-24-000240",
+            "document_id": "doc_6d2f7eed59a39e5a78438c8a",
+            "effective_public_at": "2024-11-18T23:28:53.000000Z",
+            "id": "passage_6750dfb53c760e5b63b30969",
+            "listing": "ins_c53dac31bd260cd9baf72425",
+            "locator": "/units/USD/97/val",
+            "metric": "revenue",
+            "normalized_value": "40217000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000240/0000354950-24-000240-index.htm",
+            "period_end": "2024-10-27",
+            "period_start": "2024-07-29",
+            "provenance": "Captured primary source",
+            "public_at": "2024-11-18T23:28:53.000000Z",
+            "received_at": "2024-11-21T17:00:00.000000Z",
+            "retention": "full",
+            "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000354950/us-gaap/RevenueFromContractWithCustomerExcludingAssessedTax.json",
+            "unit": "USD",
+            "value": "40217000000",
+            "version_hash": "0532ae98ba5dae2dcc2a7dc5ab97db8734af22be76267f4d690957feeb835a1d"
+          }
+        ]
+      },
+      "revisions": [
+        {
+          "id": "verdict_b7011dbaf77572f5429e5fdc",
+          "stamp": "2024-11-21T17:00:06.000000Z",
+          "recorded": "2024-11-21T17:00:06.000000Z"
+        }
+      ]
+    },
+    "complete_issuer_directory_then_original": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": false,
+      "losses": [
+        null,
+        "49/64"
+      ],
+      "delta": "-2259/80434",
+      "eligibility": [
+        "publication order uncertain",
+        "late"
+      ],
+      "first_announcement": {
+        "public": "2024-11-12",
+        "low": "2024-11-12T05:00:00.000000Z",
+        "high": "2024-11-13T05:00:00.000000Z",
+        "received": "2024-11-23T19:00:14.000000Z",
+        "rate": "541800/40217",
+        "inputs": [
+          {
+            "accession": null,
+            "document_id": "doc_1241de2e9adab33fafb5fe96",
+            "effective_public_at": "2024-11-12",
+            "id": "passage_d4ab5fa618dd78f67f4b681a",
+            "listing": "ins_c53dac31bd260cd9baf72425",
+            "locator": "statement table 2 / CONDENSED CONSOLIDATED STATEMENTS OF EARNINGS / Three Months Ended / 2024-10-27 / column 2 / Operating income",
+            "metric": "operating_income",
+            "normalized_value": "5418000000",
+            "original_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+            "period_end": "2024-10-27",
+            "period_start": "2024-07-29",
+            "provenance": "Captured primary source",
+            "public_at": "2024-11-12",
+            "received_at": "2024-11-23T19:00:14.000000Z",
+            "retention": "full",
+            "source_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+            "unit": "USD million",
+            "value": "5418",
+            "version_hash": "99b9f1daaf7a19b4fa75da277cbee3a931a743df7ce21e3936921b1b51318c42"
+          },
+          {
+            "accession": null,
+            "document_id": "doc_1241de2e9adab33fafb5fe96",
+            "effective_public_at": "2024-11-12",
+            "id": "passage_32a67b659f64b0580eedfd10",
+            "listing": "ins_c53dac31bd260cd9baf72425",
+            "locator": "statement table 2 / CONDENSED CONSOLIDATED STATEMENTS OF EARNINGS / Three Months Ended / 2024-10-27 / column 2 / Net sales",
+            "metric": "revenue",
+            "normalized_value": "40217000000",
+            "original_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+            "period_end": "2024-10-27",
+            "period_start": "2024-07-29",
+            "provenance": "Captured primary source",
+            "public_at": "2024-11-12",
+            "received_at": "2024-11-23T19:00:14.000000Z",
+            "retention": "full",
+            "source_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+            "unit": "USD million",
+            "value": "40217",
+            "version_hash": "99b9f1daaf7a19b4fa75da277cbee3a931a743df7ce21e3936921b1b51318c42"
+          }
+        ]
+      },
+      "revisions": [
+        {
+          "id": "verdict_93f6eeecbe86d40e940de252",
+          "stamp": "2024-11-23T19:00:16.000000Z",
+          "recorded": "2024-11-23T19:00:16.000000Z"
+        },
+        {
+          "id": "verdict_f247620dbe932058d2fa8714",
+          "stamp": "2024-11-22T19:00:04.000000Z",
+          "recorded": "2024-11-22T19:00:04.000000Z"
+        },
+        {
+          "id": "verdict_b7011dbaf77572f5429e5fdc",
+          "stamp": "2024-11-21T17:00:06.000000Z",
+          "recorded": "2024-11-21T17:00:06.000000Z"
+        }
+      ]
+    },
+    "first_candidate_outage": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": true,
+      "losses": [
+        "16/25",
+        "49/64"
+      ],
+      "delta": "-112990217/4021700000",
+      "eligibility": [
+        "first eligible"
+      ],
+      "first_announcement": {
+        "public": "2024-11-18T23:28:53.000000Z",
+        "low": "2024-11-18T23:28:53.000000Z",
+        "high": "2024-11-18T23:28:53.000000Z",
+        "received": "2024-11-21T17:00:02.000000Z",
+        "rate": "541800/40217",
+        "inputs": [
+          {
+            "accession": "0000354950-24-000240",
+            "document_id": "doc_31204b570ddacb9336914f48",
+            "effective_public_at": "2024-11-18T23:28:53.000000Z",
+            "id": "passage_2c8dfd9b95d10c1479c50b11",
+            "listing": "ins_c93b9c7eb333e7d8f73cfe66",
+            "locator": "/units/USD/205/val",
+            "metric": "operating_income",
+            "normalized_value": "5418000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000240/0000354950-24-000240-index.htm",
+            "period_end": "2024-10-27",
+            "period_start": "2024-07-29",
+            "provenance": "Captured primary source",
+            "public_at": "2024-11-18T23:28:53.000000Z",
+            "received_at": "2024-11-21T17:00:02.000000Z",
+            "retention": "full",
+            "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000354950/us-gaap/OperatingIncomeLoss.json",
+            "unit": "USD",
+            "value": "5418000000",
+            "version_hash": "7d7a665a8217c364453cac019d83b2e09974a670c6e7e1f2f054781e736d95ee"
+          },
+          {
+            "accession": "0000354950-24-000240",
+            "document_id": "doc_790c28ed1e6d1525a783afd6",
+            "effective_public_at": "2024-11-18T23:28:53.000000Z",
+            "id": "passage_5ea707823fb9e826dad3f38d",
+            "listing": "ins_c93b9c7eb333e7d8f73cfe66",
+            "locator": "/units/USD/97/val",
+            "metric": "revenue",
+            "normalized_value": "40217000000",
+            "original_url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000240/0000354950-24-000240-index.htm",
+            "period_end": "2024-10-27",
+            "period_start": "2024-07-29",
+            "provenance": "Captured primary source",
+            "public_at": "2024-11-18T23:28:53.000000Z",
+            "received_at": "2024-11-21T17:00:00.000000Z",
+            "retention": "full",
+            "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000354950/us-gaap/RevenueFromContractWithCustomerExcludingAssessedTax.json",
+            "unit": "USD",
+            "value": "40217000000",
+            "version_hash": "0532ae98ba5dae2dcc2a7dc5ab97db8734af22be76267f4d690957feeb835a1d"
+          }
+        ]
+      },
+      "revisions": [
+        {
+          "id": "verdict_ee684305566f05fdd0ba6250",
+          "stamp": "2024-11-21T17:00:06.000000Z",
+          "recorded": "2024-11-21T17:00:06.000000Z"
+        }
+      ]
+    },
+    "revised_candidate_issuer_outage": {
+      "state": "uncertain",
+      "outcome": null,
+      "paired": false,
+      "losses": [
+        null,
+        null
+      ],
+      "delta": null,
+      "eligibility": [
+        "publication order uncertain"
+      ],
+      "first_announcement": null,
+      "revisions": [
+        {
+          "id": "verdict_ef0ccca9f56b4209e6ba7b55",
+          "stamp": "2024-11-22T19:00:10.000000Z",
+          "recorded": "2024-11-22T19:00:10.000000Z"
+        },
+        {
+          "id": "verdict_dc45b4f8096783c734afad60",
+          "stamp": "2024-11-21T17:00:06.000000Z",
+          "recorded": "2024-11-21T17:00:06.000000Z"
+        }
+      ]
+    },
+    "recovered_sole_late": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": false,
+      "losses": [
+        null,
+        "49/64"
+      ],
+      "delta": "-112990217/4021700000",
+      "eligibility": [
+        "late"
+      ],
+      "first_announcement": {
+        "public": "2024-11-12",
+        "low": "2024-11-12T05:00:00.000000Z",
+        "high": "2024-11-13T05:00:00.000000Z",
+        "received": "2024-11-23T19:00:14.000000Z",
+        "rate": "541800/40217",
+        "inputs": [
+          {
+            "accession": null,
+            "document_id": "doc_1241de2e9adab33fafb5fe96",
+            "effective_public_at": "2024-11-12",
+            "id": "passage_d4ab5fa618dd78f67f4b681a",
+            "listing": "ins_c53dac31bd260cd9baf72425",
+            "locator": "statement table 2 / CONDENSED CONSOLIDATED STATEMENTS OF EARNINGS / Three Months Ended / 2024-10-27 / column 2 / Operating income",
+            "metric": "operating_income",
+            "normalized_value": "5418000000",
+            "original_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+            "period_end": "2024-10-27",
+            "period_start": "2024-07-29",
+            "provenance": "Captured primary source",
+            "public_at": "2024-11-12",
+            "received_at": "2024-11-23T19:00:14.000000Z",
+            "retention": "full",
+            "source_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+            "unit": "USD million",
+            "value": "5418",
+            "version_hash": "99b9f1daaf7a19b4fa75da277cbee3a931a743df7ce21e3936921b1b51318c42"
+          },
+          {
+            "accession": null,
+            "document_id": "doc_1241de2e9adab33fafb5fe96",
+            "effective_public_at": "2024-11-12",
+            "id": "passage_32a67b659f64b0580eedfd10",
+            "listing": "ins_c53dac31bd260cd9baf72425",
+            "locator": "statement table 2 / CONDENSED CONSOLIDATED STATEMENTS OF EARNINGS / Three Months Ended / 2024-10-27 / column 2 / Net sales",
+            "metric": "revenue",
+            "normalized_value": "40217000000",
+            "original_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+            "period_end": "2024-10-27",
+            "period_start": "2024-07-29",
+            "provenance": "Captured primary source",
+            "public_at": "2024-11-12",
+            "received_at": "2024-11-23T19:00:14.000000Z",
+            "retention": "full",
+            "source_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+            "unit": "USD million",
+            "value": "40217",
+            "version_hash": "99b9f1daaf7a19b4fa75da277cbee3a931a743df7ce21e3936921b1b51318c42"
+          }
+        ]
+      },
+      "revisions": [
+        {
+          "id": "verdict_1d935eb5f18de8b1f5bb20c3",
+          "stamp": "2024-11-23T19:00:16.000000Z",
+          "recorded": "2024-11-23T19:00:16.000000Z"
+        },
+        {
+          "id": "verdict_ef0ccca9f56b4209e6ba7b55",
+          "stamp": "2024-11-22T19:00:10.000000Z",
+          "recorded": "2024-11-22T19:00:10.000000Z"
+        },
+        {
+          "id": "verdict_dc45b4f8096783c734afad60",
+          "stamp": "2024-11-21T17:00:06.000000Z",
+          "recorded": "2024-11-21T17:00:06.000000Z"
+        }
+      ]
+    },
+    "direct_issuer_outage_jobs": [
+      {
+        "url": "https://data.sec.gov/submissions/CIK0000354950.json",
+        "state": "ok",
+        "detail": "Using the last successful source check."
+      },
+      {
+        "url": "https://ir.homedepot.com/news-releases/2024",
+        "state": "ok",
+        "detail": "Retained original, 0 raw cells and 2 source links."
+      },
+      {
+        "url": "https://ir.homedepot.com/news-releases/2024/08-13-2024-110126639",
+        "state": "deferred",
+        "detail": "Outside the isolated financial source set."
+      },
+      {
+        "url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861",
+        "state": "deferred",
+        "detail": "Direct issuer earnings announcement temporarily unavailable."
+      },
+      {
+        "url": "https://ir.homedepot.com/news-releases/2025",
+        "state": "deferred",
+        "detail": "Outside the isolated financial source set."
+      },
+      {
+        "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000240/hd-20241027.htm",
+        "state": "deferred",
+        "detail": "Outside the isolated financial source set."
+      }
+    ],
+    "raw_files": {
+      "hd-2024-dir.htm": "556cfcee77b303b1a4f8a6c7986130dedb91e765878c512f16bf428d18dcb31e",
+      "hd-2024q3.htm": "99b9f1daaf7a19b4fa75da277cbee3a931a743df7ce21e3936921b1b51318c42"
+    },
+    "old_version_reopened": true,
+    "release_url": "https://ir.homedepot.com/news-releases/2024/11-12-2024-110156861"
+  },
+  "synthetic_cohort": {
+    "summary": {
+      "mode": "controlled",
+      "author": "Implementation / verification",
+      "listings": 10,
+      "events": 10,
+      "abstained": 1,
+      "late": 1,
+      "missed": 1,
+      "pending": 2,
+      "gaps": 3,
+      "closed": 7,
+      "paired": 2,
+      "personal": "433/800",
+      "reference": "1/4"
+    },
+    "paired_difference": "0.29125",
+    "members": {
+      "VLAB": {
+        "state": "closed",
+        "outcome": 0,
+        "paired": true,
+        "losses": [
+          "289/400",
+          "1/4"
+        ],
+        "baseline": {
+          "n": 4,
+          "k": 2,
+          "probability": "1/2"
+        },
+        "eligibility": [
+          [
+            "forecast",
+            "first eligible"
+          ],
+          [
+            "forecast",
+            "later version"
+          ]
+        ]
+      },
+      "XHUB": {
+        "state": "closed",
+        "outcome": 1,
+        "paired": true,
+        "losses": [
+          "9/25",
+          "1/4"
+        ],
+        "baseline": {
+          "n": 4,
+          "k": 2,
+          "probability": "1/2"
+        },
+        "eligibility": [
+          [
+            "forecast",
+            "first eligible"
+          ],
+          [
+            "withdraw",
+            null
+          ]
+        ]
+      },
+      "ARPO": {
+        "state": "closed",
+        "outcome": 0,
+        "paired": false,
+        "losses": [
+          "49/100",
+          null
+        ],
+        "baseline": {
+          "n": 3,
+          "k": 1,
+          "probability": "2/5"
+        },
+        "eligibility": [
+          [
+            "forecast",
+            "first eligible"
+          ]
+        ]
+      },
+      "ABST": {
+        "state": "closed",
+        "outcome": 0,
+        "paired": false,
+        "losses": [
+          null,
+          "1/4"
+        ],
+        "baseline": {
+          "n": 4,
+          "k": 2,
+          "probability": "1/2"
+        },
+        "eligibility": [
+          [
+            "abstain",
+            null
+          ]
+        ]
+      },
+      "LATE": {
+        "state": "closed",
+        "outcome": 1,
+        "paired": false,
+        "losses": [
+          null,
+          "1/4"
+        ],
+        "baseline": {
+          "n": 4,
+          "k": 2,
+          "probability": "1/2"
+        },
+        "eligibility": [
+          [
+            "forecast",
+            "late"
+          ]
+        ]
+      },
+      "MISS": {
+        "state": "closed",
+        "outcome": 1,
+        "paired": false,
+        "losses": [
+          null,
+          "1/4"
+        ],
+        "baseline": {
+          "n": 4,
+          "k": 2,
+          "probability": "1/2"
+        },
+        "eligibility": []
+      },
+      "WAIT": {
+        "state": "pending",
+        "outcome": null,
+        "paired": false,
+        "losses": [
+          null,
+          null
+        ],
+        "baseline": {
+          "n": 4,
+          "k": 2,
+          "probability": "1/2"
+        },
+        "eligibility": [
+          [
+            "forecast",
+            "first eligible"
+          ]
+        ]
+      },
+      "ZERO": {
+        "state": "gap",
+        "outcome": null,
+        "paired": false,
+        "losses": [
+          null,
+          null
+        ],
+        "baseline": {
+          "n": 4,
+          "k": 2,
+          "probability": "1/2"
+        },
+        "eligibility": [
+          [
+            "forecast",
+            "first eligible"
+          ]
+        ]
+      },
+      "NONE": {
+        "state": "closed",
+        "outcome": 0,
+        "paired": false,
+        "losses": [
+          "9/25",
+          null
+        ],
+        "baseline": {
+          "n": 0,
+          "k": 0,
+          "probability": "1/2"
+        },
+        "eligibility": [
+          [
+            "forecast",
+            "first eligible"
+          ]
+        ]
+      },
+      "YTD": {
+        "state": "pending",
+        "outcome": null,
+        "paired": false,
+        "losses": [
+          null,
+          null
+        ],
+        "baseline": {
+          "n": 4,
+          "k": 2,
+          "probability": "1/2"
+        },
+        "eligibility": [
+          [
+            "forecast",
+            "first eligible"
+          ]
+        ]
+      }
+    },
+    "later_restatement": {
+      "first": "119/10",
+      "latest": "63/5",
+      "outcome": 0,
+      "frozen_baseline_unchanged": true
+    }
+  },
+  "class_identity_and_positive_arithmetic": {
+    "full_group": {
+      "mode": "controlled",
+      "author": "Implementation / verification",
+      "listings": 3,
+      "events": 2,
+      "abstained": 0,
+      "late": 0,
+      "missed": 0,
+      "pending": 0,
+      "gaps": 0,
+      "closed": 2,
+      "paired": 2,
+      "personal": "281/800",
+      "reference": "4/25"
+    },
+    "duplicate_listing_same_event": true,
+    "repeat_request_count": 1,
+    "wrong_timestamps_rejected": true,
+    "forecast_versus_wall": [
+      [
+        "2024-11-10T18:00:00.000000Z",
+        "2026-12-03T21:19:20.736189Z"
+      ],
+      [
+        "2024-11-10T18:00:00.000000Z",
+        "2026-12-03T21:19:20.893408Z"
+      ]
+    ],
+    "post_exit_restart": {
+      "mode": "controlled",
+      "author": "Implementation / verification",
+      "listings": 3,
+      "events": 2,
+      "abstained": 0,
+      "late": 0,
+      "missed": 0,
+      "pending": 0,
+      "gaps": 0,
+      "closed": 2,
+      "paired": 2,
+      "personal": "281/800",
+      "reference": "4/25"
+    },
+    "verdict_counts_before_after": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "actual_baselines": [
+      [
+        8,
+        5,
+        "3/5"
+      ],
+      [
+        8,
+        3,
+        "2/5"
+      ]
+    ],
+    "losses": [
+      [
+        "1/16",
+        "4/25"
+      ],
+      [
+        "16/25",
+        "4/25"
+      ]
+    ],
+    "invalid_probabilities_rejected": 4,
+    "table_original_cases": {
+      "eligible_exact": [
+        "revenue",
+        "operating_income"
+      ],
+      "six_months": [],
+      "annual": [],
+      "adjusted": [],
+      "segment": [],
+      "other_period": []
+    }
+  },
+  "fixed_versus_ongoing": {
+    "target": {
+      "fixed": 0,
+      "fixed_rate": "119/10",
+      "alert_due": 0,
+      "original_observation": "event_b97cbf025fc57cbeb6ba2ea3",
+      "alert_first_period": null,
+      "fixed_versions": [
+        "verdict_26551403278776f64644894b"
+      ],
+      "alert_adopted_at": "2024-11-05T19:00:12.000000Z"
+    },
+    "subsequent": {
+      "fixed": 0,
+      "fixed_rate": "119/10",
+      "alert_due": 1,
+      "original_observation": "event_b97cbf025fc57cbeb6ba2ea3",
+      "alert_first_period": "2025-03-31",
+      "fixed_versions": [
+        "verdict_8e15d7daf0685ee81da286c6",
+        "verdict_26551403278776f64644894b"
+      ],
+      "alert_adopted_at": "2024-11-05T19:00:12.000000Z"
+    },
+    "enrollment": {
+      "VLAB": {
+        "gap": null,
+        "event": "event_b97cbf025fc57cbeb6ba2ea3"
+      },
+      "FNBX": {
+        "gap": "Financial issuer outside this consolidated operating-margin protocol.",
+        "event": null
+      },
+      "UNKN": {
+        "gap": "Missing verified issuer identity.",
+        "event": null
+      }
+    },
+    "summary": {
+      "mode": "retrospective",
+      "author": "Implementation / verification",
+      "listings": 3,
+      "events": 1,
+      "abstained": 0,
+      "late": 0,
+      "missed": 0,
+      "pending": 0,
+      "gaps": 2,
+      "closed": 1,
+      "paired": 1,
+      "personal": "289/400",
+      "reference": "1/4"
+    },
+    "paid_dispatches": 0
+  },
+  "conflicting_publication_order": {
+    "clock": "controlled",
+    "first": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": true,
+      "revision": "verdict_2199a79e3722a72ab4001f0c",
+      "personal": "16/25"
+    },
+    "unordered_conflict": {
+      "state": "uncertain",
+      "outcome": null,
+      "paired": false,
+      "revision": "verdict_fe64b038211243c3a0bab73f",
+      "personal": null
+    },
+    "strictly_earlier": {
+      "state": "closed",
+      "outcome": 0,
+      "paired": true,
+      "revision": "verdict_c9d5b8ef955f1adce90ed2e6",
+      "personal": "16/25"
+    },
+    "prior_uncertainty_reopens": true
+  },
+  "browser": [
+    {
+      "width": 1200,
+      "geometry": {
+        "width": 1200,
+        "scroll": 1200
+      },
+      "early_notes": [
+        "forecast",
+        "abstain"
+      ],
+      "expected_score_found": true,
+      "retained_original_http": 200,
+      "reflection_visible": true,
+      "public_control_read": true,
+      "public_has_canary": false,
+      "errors": [],
+      "unauthenticated": {
+        "/forecast/event_7848e474d07bbc258e15032f": 401,
+        "/forecasts": 401,
+        "/journal": 401,
+        "/sources/ins_ec4b55b6055e2b43d73c9ca8/doc_e4f135e777ccb9d4bff7c6c7": 401
+      },
+      "other_status": 400
+    },
+    {
+      "width": 390,
+      "geometry": {
+        "width": 390,
+        "scroll": 390
+      },
+      "early_notes": [
+        "forecast",
+        "abstain"
+      ],
+      "expected_score_found": true,
+      "retained_original_http": 200,
+      "reflection_visible": true,
+      "public_control_read": true,
+      "public_has_canary": false,
+      "errors": [],
+      "unauthenticated": {
+        "/forecast/event_0c53ca9138e5fc44e6ce8b70": 401,
+        "/forecasts": 401,
+        "/journal": 401,
+        "/sources/ins_092f71ddd67df0436a164304/doc_d6821c688de1c948af56ba0b": 401
+      },
+      "other_status": 400
+    }
+  ],
+  "portable_reproduction": {
+    "apple_compact": {
+      "input": "compact reconstructed statement",
+      "exhibit_sha256": "3d3001fc8c1fc6fb4883497e5ea33835dbc07d97ad163d857138a0ae826a1c09",
+      "issuer": "AAPL",
+      "ten_q_first": {
+        "state": "closed",
+        "public": "2025-05-02T10:00:46.000000Z",
+        "paired": true,
+        "eligibility": "first eligible",
+        "outcome": 0,
+        "loss": "9/100",
+        "release_jobs": []
+      },
+      "known_release_unavailable": {
+        "state": "uncertain",
+        "public": null,
+        "paired": false,
+        "eligibility": "publication order uncertain",
+        "outcome": null,
+        "loss": null,
+        "release_jobs": [
+          {
+            "state": "deferred",
+            "detail": "Located earnings exhibit temporarily unavailable"
+          }
+        ]
+      },
+      "release_restored": {
+        "state": "closed",
+        "public": "2025-05-01T20:30:21.000000Z",
+        "paired": false,
+        "eligibility": "late",
+        "outcome": 0,
+        "loss": null,
+        "release_jobs": [
+          {
+            "state": "done",
+            "detail": "Retained original, 2 raw cells and 0 source links."
+          }
+        ]
+      },
+      "passed": true,
+      "exit": 0
+    },
+    "apple_issuer_original": {
+      "input": "provided complete exhibit",
+      "exhibit_sha256": "64e4fa2834db6651ec3900aaa062e7b5a161ea1dd1cecd43c146cac2dadb24d1",
+      "issuer": "AAPL",
+      "ten_q_first": {
+        "state": "closed",
+        "public": "2025-05-02T10:00:46.000000Z",
+        "paired": true,
+        "eligibility": "first eligible",
+        "outcome": 0,
+        "loss": "9/100",
+        "release_jobs": []
+      },
+      "known_release_unavailable": {
+        "state": "uncertain",
+        "public": null,
+        "paired": false,
+        "eligibility": "publication order uncertain",
+        "outcome": null,
+        "loss": null,
+        "release_jobs": [
+          {
+            "state": "deferred",
+            "detail": "Located earnings exhibit temporarily unavailable"
+          }
+        ]
+      },
+      "release_restored": {
+        "state": "closed",
+        "public": "2025-05-01T20:30:21.000000Z",
+        "paired": false,
+        "eligibility": "late",
+        "outcome": 0,
+        "loss": null,
+        "release_jobs": [
+          {
+            "state": "done",
+            "detail": "Retained original, 2 raw cells and 0 source links."
+          }
+        ]
+      },
+      "passed": true,
+      "exit": 0
+    },
+    "hd_compact": {
+      "input": "compact reconstructed statement",
+      "exhibit_sha256": "cf90215f1323481054a4e566eaa2336d4f9d2d3eaae8aedeb5b18567ab7295c0",
+      "issuer": "HD",
+      "ten_q_first": {
+        "state": "closed",
+        "public": "2024-11-18T23:28:53.000000Z",
+        "paired": true,
+        "eligibility": "first eligible",
+        "outcome": 0,
+        "loss": "16/25",
+        "release_jobs": []
+      },
+      "known_release_unavailable": {
+        "state": "uncertain",
+        "public": null,
+        "paired": false,
+        "eligibility": "publication order uncertain",
+        "outcome": null,
+        "loss": null,
+        "release_jobs": [
+          {
+            "state": "deferred",
+            "detail": "Located earnings exhibit temporarily unavailable"
+          }
+        ]
+      },
+      "release_restored": {
+        "state": "closed",
+        "public": "2024-11-12",
+        "paired": false,
+        "eligibility": "late",
+        "outcome": 0,
+        "loss": null,
+        "release_jobs": [
+          {
+            "state": "done",
+            "detail": "Retained original, 2 raw cells and 0 source links."
+          }
+        ]
+      },
+      "passed": true,
+      "exit": 0
+    },
+    "hd_issuer_original": {
+      "input": "provided complete exhibit",
+      "exhibit_sha256": "99b9f1daaf7a19b4fa75da277cbee3a931a743df7ce21e3936921b1b51318c42",
+      "issuer": "HD",
+      "ten_q_first": {
+        "state": "closed",
+        "public": "2024-11-18T23:28:53.000000Z",
+        "paired": true,
+        "eligibility": "first eligible",
+        "outcome": 0,
+        "loss": "16/25",
+        "release_jobs": []
+      },
+      "known_release_unavailable": {
+        "state": "uncertain",
+        "public": null,
+        "paired": false,
+        "eligibility": "publication order uncertain",
+        "outcome": null,
+        "loss": null,
+        "release_jobs": [
+          {
+            "state": "deferred",
+            "detail": "Located earnings exhibit temporarily unavailable"
+          }
+        ]
+      },
+      "release_restored": {
+        "state": "closed",
+        "public": "2024-11-12",
+        "paired": false,
+        "eligibility": "late",
+        "outcome": 0,
+        "loss": null,
+        "release_jobs": [
+          {
+            "state": "done",
+            "detail": "Retained original, 2 raw cells and 0 source links."
+          }
+        ]
+      },
+      "passed": true,
+      "exit": 0
+    }
+  },
+  "actual_issuer_journal_and_download": {
+    "workspace_issuer": "AAPL",
+    "viewport": 390,
+    "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000055/a8-kex991q2202503292025.htm",
+    "evidence_sha256": "64e4fa2834db6651ec3900aaa062e7b5a161ea1dd1cecd43c146cac2dadb24d1",
+    "retained_download_filename": "source.json",
+    "reopened_prior_verdict": "verdict_0d3e4ad39fa15a826ad3b6a8",
+    "first_saved_judgment_seen": true,
+    "first_margin_seen": true,
+    "two_raw_amounts_seen": true
+  },
+  "prospective": {
+    "receipt": "plan-010-test-prospective.json",
+    "sha256": "842e46c22e6b2481e4924a715fab7ae286c47a8b0fb40db82ededc79d96dc550",
+    "event": "event_d293a014204c4d83fc8e32bd",
+    "original_note": "note_ad779d4392b78e2c35d6cb7f",
+    "checked_at": "2026-12-03T21:19:20.362510Z",
+    "unchanged_original_entry": true,
+    "genuine_entry_server_utc": "2026-12-03T21:02:18.079883Z",
+    "summary": {
+      "mode": "prospective",
+      "author": "Implementation / verification",
+      "listings": 1,
+      "events": 1,
+      "abstained": 0,
+      "late": 0,
+      "missed": 0,
+      "pending": 1,
+      "gaps": 0,
+      "closed": 0,
+      "paired": 0,
+      "personal": null,
+      "reference": null
+    },
+    "paid_or_research_runtime_dispatches": 0
+  },
+  "isolated_originals_only_paid_model_dispatches": {
+    "apple": 0,
+    "hd": 0,
+    "cohort": 0
+  },
+  "source_limits": "Complete issuer HTML and PDF files plus dated SEC catalog and concept responses were acquired in advance. The formal host replay used an offline transport, including a deliberately interrupted then restored URL. This does not measure fresh unattended provider uptime. No actual user probability was supplied."
+}

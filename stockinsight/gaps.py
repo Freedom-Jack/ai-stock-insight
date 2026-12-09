@@ -29,6 +29,9 @@ def _period(value):
         return "unspecified"
     if re.fullmatch(r"Q[1-4]", value):
         return value
+    before = re.fullmatch(r"BEFORE (\d{4}-\d\d-\d\d)", value)
+    if before:
+        return "before " + date.fromisoformat(before[1]).isoformat()
     quarter = re.fullmatch(r"(?:Q([1-4]) )?FY(?:20)?([0-9]{2})", value)
     if quarter:
         q, year = quarter.groups()
@@ -477,6 +480,19 @@ def reconcile(db, run, name, args, output, seq):
     eligible = _eligible(db, context, passages)
     readings = eligible if name != "compare_financials" else []
     history = None
+    street_proof = []
+    if (name == "compare_financials" and data.get("kind") == "actual_vs_expectation"
+            and data.get("baseline_role") == "street_consensus"):
+        from . import methods
+
+        choice = methods.frozen_comparison(db, context)
+        reads = {r[0] for r in db.execute(
+            "SELECT json_extract(output,'$.data.id') FROM receipts WHERE run_id=? AND tool='get_evidence' AND status='ok'",
+            (run["id"],),
+        )}
+        if (choice and data["input_ids"] == [choice["actual"], choice["baseline"]]
+                and all(ref in reads for ref in data["input_ids"])):
+            street_proof = data["input_ids"]
     for gap in gaps:
         req = _stored_requirement(db, gap)
         proof = []
@@ -485,6 +501,14 @@ def reconcile(db, run, name, args, output, seq):
             not req.get("start") or (req["start"], req["end"]) == (data["start"], data["end"])
         ):
             proof = price_proof
+        elif req["kind"] == "historical_consensus" and street_proof:
+            questions = db.execute(
+                """SELECT DISTINCT json_extract(u.context,'$.question') FROM gap_attempts a
+                   JOIN receipts r ON r.id=a.receipt_id JOIN runs u ON u.id=r.run_id WHERE a.gap_id=?""",
+                (gap["id"],),
+            )
+            if all(assessment.objective(row[0]) == objective for row in questions):
+                proof = street_proof
         elif req["kind"] == "metric":
             proof = [p["id"] for p in readings if _matches(p, req["metric"], req["period"], objective)]
         elif req["kind"] in ("search_evidence", "capture_public") and readings:

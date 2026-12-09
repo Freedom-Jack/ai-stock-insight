@@ -1,0 +1,54 @@
+{
+  "scope": "Publisher metadata. The currently retained CMA history reconstructs earlier stages. AMD entries contain headline, date, original URL and retrieved-page digest.",
+  "cma": {
+    "original": "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry",
+    "sha256": "635461c96e8a5a750a2235e4c25abc9a09b0550464dfafaba7d0221c3399a983",
+    "title": "Advanced Micro Devices, Inc / Xilinx, Inc merger inquiry ",
+    "description": "The CMA investigated and cleared the anticipated acquisition by Advanced Micro Devices, Inc. of Xilinx, Inc.",
+    "public_updated_at": "2021-07-16T11:00:23+01:00",
+    "first_published_at": "2021-05-10T11:02:24+01:00",
+    "change_history": [
+      {
+        "note": "Full text of the decision published.",
+        "public_timestamp": "2021-07-16T10:00:18Z"
+      },
+      {
+        "note": "Clearance decision announced.",
+        "public_timestamp": "2021-06-29T11:00:49Z"
+      },
+      {
+        "note": "CMA has notified the Department of Digital, Culture, Media and Sport of merger Inquiry.",
+        "public_timestamp": "2021-05-12T08:32:57Z"
+      },
+      {
+        "note": "First published.",
+        "public_timestamp": "2021-05-10T10:02:24Z"
+      }
+    ],
+    "metadata": {
+      "case_state": "closed",
+      "case_type": "mergers",
+      "closed_date": "2021-06-29",
+      "market_sector": [
+        "electronics-industry"
+      ],
+      "opened_date": "2021-05-10",
+      "outcome_type": "mergers-phase-1-clearance"
+    },
+    "decision_pdf": "https://assets.publishing.service.gov.uk/media/60f14ee5e90e0764d0ab7d45/AMD.Xilinx_Decision_160721_.pdf"
+  },
+  "issuer": [
+    {
+      "headline": "AMD to Acquire Xilinx, Creating the Industry’s High Performance Computing Leader",
+      "original": "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+      "published": "2020-10-27T10:31:00.000000Z",
+      "sha256": "9892b6f3a03eb98abf44f9dc5a9c896af61b2d1087320789d9ccc22a69b1154b"
+    },
+    {
+      "headline": "AMD Completes Acquisition of Xilinx",
+      "original": "https://ir.amd.com/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx",
+      "published": "2022-02-14T13:35:00.000000Z",
+      "sha256": "325c998e089f7308f2f01f22f13f1b4a54f7a8304ed95aedd5e579aa8e921f72"
+    }
+  ]
+}

@@ -9,10 +9,12 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from base64 import b64encode
 from contextlib import closing
 from ctypes import wintypes
 from pathlib import Path
+from unittest.mock import patch
 
 from stockinsight import launcher
 
@@ -35,6 +37,11 @@ def icon_rect(hwnd, icon_id):
 @unittest.skipUnless(os.name == "nt" and os.getenv("STOCKINSIGHT_TEST_TRAY") == "1",
                      "requires a signed-in Windows desktop and STOCKINSIGHT_TEST_TRAY=1")
 class WindowsTrayTest(unittest.TestCase):
+    def setUp(self):
+        directory=tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(patch.dict(os.environ,{"LOCALAPPDATA":directory.name, "DEV_DATA_ROOT":""}))
+
     def assert_no_console(self, pid):
         # A detached probe can distinguish a windowless process from a hidden console.
         probe = (
@@ -46,6 +53,55 @@ class WindowsTrayTest(unittest.TestCase):
         result = subprocess.run([str(Path(sys.base_prefix) / "python.exe"), "-I", "-c", probe, str(pid)],
                                 creationflags=subprocess.DETACHED_PROCESS, timeout=10)
         self.assertEqual(result.returncode, 0, "tray worker is attached to a console")
+
+    def test_concurrent_launch_two_workspaces_and_restart(self):
+        from stockinsight import desktop_host, windows_tray as tray
+        import win32con
+        import win32gui
+        import win32process
+
+        with tempfile.TemporaryDirectory() as scratch:
+            personal=Path(scratch)/"one"/"personal"
+            trial=Path(scratch)/"research-trial"/"personal"
+            with closing(socket.socket()) as first,closing(socket.socket()) as second:
+                first.bind(("127.0.0.1",0))
+                second.bind(("127.0.0.1",0))
+                p,t=first.getsockname()[1],second.getsockname()[1]
+            try:
+                with ThreadPoolExecutor(3) as pool:
+                    sessions=list(pool.map(lambda pair:launcher.start_tray_desk(*pair),
+                                           [(personal,p),(personal,p),(trial,t)]))
+                old=sessions[0]["pid"]
+                self.assertEqual({s["pid"] for s in sessions},{old})
+                self.assertEqual(launcher.start_tray_desk(personal,t)["port"],p)
+                self.assertNotEqual(sessions[0]["password"],sessions[2]["password"])
+                hwnd=desktop_host.host_window()
+                self.assertEqual(win32process.GetWindowThreadProcessId(hwnd)[1],old)
+                self.assertIsNotNone(icon_rect(hwnd,tray.ICON_ID))
+                win32gui.PostMessage(hwnd,tray.RESTART,0,0)
+                until=time.monotonic()+65
+                while time.monotonic()<until:
+                    a,b=launcher.existing_session(personal,p),launcher.existing_session(trial,t)
+                    if a and b and a["pid"]!=old and a["pid"]==b["pid"]:
+                        break
+                    time.sleep(.2)
+                else:
+                    self.fail("Both workspaces did not resume under the new host.")
+                self.assertEqual(a["password"],sessions[0]["password"])
+                self.assertEqual(b["password"],sessions[2]["password"])
+                for port,session in ((p,a),(t,b)):
+                    with closing(http.client.HTTPConnection("127.0.0.1",port,timeout=5)) as client:
+                        auth=b64encode(("research:"+session["password"]).encode()).decode()
+                        client.request("GET","/desktop/update",headers={"Authorization":"Basic "+auth})
+                        self.assertEqual(client.getresponse().status,200)
+            finally:
+                hwnd=desktop_host.host_window()
+                if hwnd:
+                    win32gui.PostMessage(hwnd,win32con.WM_COMMAND,tray.EXIT,0)
+                    for _ in range(150):
+                        if not win32gui.IsWindow(hwnd):
+                            break
+                        time.sleep(.1)
 
     def test_signin_shortcut_survives_closing_its_invoking_terminal(self):
         import win32con
@@ -93,7 +149,8 @@ time.sleep(100)
                             break
                         time.sleep(.1)
                     self.assertIsNotNone(session, "sign-in shortcut did not start a desk")
-                    hwnd = win32gui.FindWindow(tray.WINDOW_CLASS, f"Stock Insight · {port}")
+                    from stockinsight.desktop_host import host_window
+                    hwnd = host_window()
                     self.assertEqual(win32process.GetWindowThreadProcessId(hwnd)[1], session["pid"])
                     self.assert_no_console(session["pid"])
                     win32gui.PostMessage(console, win32con.WM_CLOSE, 0, 0)
@@ -128,7 +185,8 @@ time.sleep(100)
                 port = sock.getsockname()[1]
             folder = root / "personal"
             session = launcher.start_tray_desk(folder, port)
-            hwnd = win32gui.FindWindow(tray.WINDOW_CLASS, f"Stock Insight · {port}")
+            from stockinsight.desktop_host import host_window
+            hwnd = host_window()
             self.assertEqual(win32process.GetWindowThreadProcessId(hwnd)[1], session["pid"])
             with closing(win32api.OpenProcess(win32con.SYNCHRONIZE, False, session["pid"])) as process:
                 try:

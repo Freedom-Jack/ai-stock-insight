@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import announcement_research, evidence, gaps, price_research, providers
+from . import announcement_research, assessment, evidence, gaps, methods, price_research, providers
 from .db import is_fixture, now, uid, write
 from .research import authorized, encode, renew
 
@@ -94,7 +94,7 @@ class Bridge:
         # this run. Knowing an id from another question grants no read authority.
         rows = self.db.execute(
             """SELECT output FROM receipts WHERE run_id=?
-               AND (status='ok' OR (tool='price_context' AND status='partial'))""",
+               AND (status='ok' OR (tool IN ('price_context','historical_consensus') AND status='partial'))""",
             (self.lease.run_id,),
         )
         if passage_id not in self.context.get("source_updates",{}) and not any(
@@ -110,6 +110,17 @@ class Bridge:
         )
 
     def _perform(self, name, args):
+        if name == "historical_consensus":
+            pair = methods.frozen_comparison(self.db, self.context)
+            if pair:
+                status = "ok" if pair["baseline_role"] == "street_consensus" else "partial"
+                refs = [pair["actual"], pair["baseline"]]
+                for ref in tuple(refs):
+                    p = evidence.get(self.db, self.context["instrument"]["id"], ref, self.context["cutoff"])
+                    refs.extend(n["id"] for n in evidence.source_context(self.db, p["document_id"], self.context["cutoff"]))
+                if pair.get("preliminary_ref"):
+                    refs.append(pair["preliminary_ref"])
+                return status, {"frozen_comparison": pair}, list(dict.fromkeys(refs))
         if name == "price_context" and self.context.get("method") == price_research.METHOD:
             window = price_research.window(self.db, self.context)
             return window["status"], window, window["evidence_ids"]
@@ -153,7 +164,15 @@ class Bridge:
             return "ok", passage, [passage["id"]]
         if name == "compare_financials":
             a, b = self._passage(args["current"]), self._passage(args["baseline"])
-            result = evidence.compare(a, b, args["kind"])
+            result = evidence.compare_current(a, b, args["kind"])
+            if args["kind"] in ("net_margin", "margin_change"):
+                intent = assessment.objective(self.context["question"])
+                keys = ("numerator", "denominator") if args["kind"] == "net_margin" else ("current_percent", "baseline_percent")
+                if intent.operation == args["kind"] and intent.supplied_values and any(
+                    evidence._number(result[key]) != evidence._number(value)
+                    for key, value in zip(keys, intent.supplied_values, strict=True)
+                ):
+                    raise ValueError("The retrieved amounts differ from the numbers stated in the request.")
             return "ok", result, [a["id"], b["id"]]
         if name == "capture_public":
             result = evidence.capture_public(self.db, self.context["instrument"], provider=args["provider"])
@@ -196,6 +215,8 @@ class Bridge:
             if name != "compare_financials":
                 raise
             status, data, ids = "invalid_input", {"message": str(exc)}, []
+            if args["kind"] in ("net_margin", "margin_change"):
+                data.update(operation=args["kind"], input_ids=[args["current"], args["baseline"]])
         with write(self.db) as seq:
             run = authorized(self.db, self.lease)
             if name == "record_gap":
@@ -221,7 +242,7 @@ class Bridge:
                     receipt,
                     self.lease.run_id,
                     name,
-                    "2" if name in ("search_evidence", "next_evidence_page") else "1",
+                    "2" if name in ("search_evidence", "next_evidence_page", "compare_financials", "historical_consensus") else "1",
                     encode(args),
                     started,
                     now(),

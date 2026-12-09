@@ -1,0 +1,35 @@
+{
+  "plan":"003",
+  "date":"2026-12-01 America/New_York",
+  "baseline_manifest":"f124ce8c3bc71096931e1b1a49addc54f318c45f1feb6e692bf264911544be2c",
+  "shared_list":["AMD","AVGO"],"overlap":["AVGO"],"negative_listings":["ON","BROAD SIMILAR TEST INC"],
+  "development_deal":"Advanced Micro Devices, Inc. as acquirer; Xilinx, Inc. as target; UK CMA jurisdiction",
+  "official_amd":[
+    ["2020-10-27","issuer","proposed agreement","https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader"],
+    ["2021-06-29","CMA","UK decision, one UK obligation, no completion","https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"],
+    ["2021-07-16","CMA","full text published, same decision, zero repeat obligations","https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"],
+    ["2022-02-14","issuer","acquisition completed, one completion obligation, no revenue contribution quantified","https://ir.amd.com/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx"]
+  ],
+  "held_out_deal":"Broadcom Inc. CIK 1730168 (AVGO) as acquirer, VMware, Inc. as target",
+  "official_holdout":[
+    ["2023-07-19","CMA","provisional clearance subject to consultation; neither final UK clearance nor completed deal","https://www.gov.uk/cma-cases/broadcom-slash-vmware-merger-inquiry"],
+    ["2023-08-21","CMA","phase 2 final clearance, exactly one UK decision obligation if adopted before event","https://www.gov.uk/government/news/cma-clears-broadcom-s-deal-to-buy-vmware"]
+  ],
+  "holdout_factual_closing_reference":"https://investors.broadcom.com/static-files/04a52c18-a0c2-45bd-8153-87ff65e6b01e",
+  "holdout_closing_fact":"2023-11-22 Broadcom's later 8-K confirms completion. The two CMA materials in this replay do not confirm it. There is no requirement to have a separate Broadcom IR connector.",
+  "silent_control":"Adobe/Figma as an in-progress case before its abandoned merger. Do not treat a review, preliminary finding or an eventual cancelled inquiry as clearance or closing.",
+  "control_source":"https://www.gov.uk/cma-cases/adobe-slash-figma-merger-inquiry",
+  "further_controls":[
+    "issuer-originated syndicated copy after official declaration, zero independent corroborations and no repeat obligation",
+    "agency's recital of a party claim must not be upgraded to the agency's independent finding",
+    "unambiguous Europe-only or other-jurisdiction approval does not satisfy UK approval",
+    "a later corrected paragraph supported by new evidence produces a traceable revision without a second fulfilment for the same event",
+    "newly adopted mandate after already public history has no fresh historical trigger",
+    "same listed issuer shared between lists uses one common regulator acquisition; unrelated issuer with similar legal name and short ON ticker gain no case",
+    "late page two in an index, once interrupted by rate limiting; a retry must retain or recover the expected second page",
+    "as-of reader/previous edition cannot cite a final decision or closing before that primary material was available"
+  ],
+  "temporal_design":"Final API pages are current reconstructions. Use versioned individual contemporary originals or restrict dated synthetic responses to only content revealed at that step. Both early and late adoption of stage-specific mandates. No wrong or premature obligations; each eligible UK/close event exactly once.",
+  "timing":"set last successful default check to 12:00:00Z and first retrievable to 12:00:01Z; deadline 16:05:01Z. Independent observed timestamp, retained source, company page, linked edition and queue tracked separately. No real provider/terminal delivery claimed without a receipt.",
+  "expected_denominators":{"sequence_items_AMD":4,"regulatory_positive_holdout_stages":2,"jurisdiction_approval_obligations_both_deals":2,"completion_obligations_AMD":1,"premature_or_duplicate_obligations":0,"frozen_comparator_rank_edits":0}
+}

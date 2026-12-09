@@ -6,6 +6,7 @@ import re
 import time
 from datetime import date
 from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 from . import providers
 from .db import now
@@ -86,7 +87,7 @@ class _Blocks(HTMLParser):
             self.text.append(data)
 
 
-def passages(raw, cik, filing, index_hash, received):
+def passages(raw, cik, filing, index_hash, received, *, items=ITEMS):
     parser = _Blocks()
     parser.feed(raw.decode("utf-8-sig"))
     parser.flush()
@@ -98,7 +99,7 @@ def passages(raw, cik, filing, index_hash, received):
     for i, block in enumerate(parser.blocks):
         heading = re.match(r"^Item\s+(\d\.\d\d)\b", block, re.IGNORECASE)
         if heading:
-            active = heading[1] if heading[1] in ITEMS else None
+            active = heading[1] if heading[1] in items else None
             continue
         if re.match(r"^signatures?\b", block, re.IGNORECASE):
             active = None
@@ -110,7 +111,7 @@ def passages(raw, cik, filing, index_hash, received):
                 "filing_date": day,
                 "item": active,
                 "block": i,
-                "index_hash": index_hash,
+                **({"index_hash": index_hash} if index_hash else {}),
             },
             sort_keys=True,
         )
@@ -122,6 +123,32 @@ def passages(raw, cik, filing, index_hash, received):
             "partial", "No qualifying narrative paragraphs in the selected filed items."
         )
     return rows
+
+
+def other_events(item):
+    """Read item 8.01 from the exact accession already observed in the submissions feed."""
+    return read_items(item, {"8.01"})
+
+
+def read_items(item, sections):
+    """Read the requested sections of the exact filed document, verifying the registrant."""
+    cik, accession = item["cik"], item["external_id"]
+    url = urlsplit(item["url"])
+    if not re.fullmatch(r"[0-9]{10}", cik) or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession):
+        raise ValueError("Invalid SEC issuer or accession.")
+    prefix = f"/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/"
+    if (url.scheme != "https" or url.netloc != ARCHIVE_HOST or url.query or url.fragment
+            or not url.path.startswith(prefix)
+            or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,180}\.html?", url.path[len(prefix):], re.I)):
+        raise ValueError("Primary document does not match the observed SEC accession.")
+    contact = providers.sec_contact()
+    if not contact:
+        raise providers.SourceError("unavailable", "SEC contact is unavailable for primary filing review.")
+    raw = providers._fetch(ARCHIVE_HOST, url.path, headers={"User-Agent": "StockInsight/1.0 " + contact},
+                           limit=FILING_LIMIT)
+    received = now()
+    rows = passages(raw, cik, (item["published_at"][:10], accession, ""), None, received, items=sections)
+    return {"passages": [r[1] for r in rows], "sha256": hashlib.sha256(raw).hexdigest(), "received_at": received}
 
 
 def fetch(index_path, cik, headers):

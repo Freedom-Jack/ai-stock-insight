@@ -1,0 +1,23 @@
+<div class="today-grid">
+  <div>
+    <section class="lead-story">
+      <div class="rubric"><span class="signal-dot"></span>{{ tr('Read first') if cards else tr('Reading queue') }}</div>
+      {% if cards %}{% set first=cards[0] %}
+      <h2><a href="{{ first.url }}">{{ first.title }}</a></h2><p>{{ (first.reason or first.summary)|truncate(230, false, '…') }}</p>
+      <a class="story-action" href="{{ first.url }}">{{ tr("Open research ↗") }}</a>
+      {% else %}<h2>{{ tr("No new findings need review.") }}</h2><a class="story-action" href="/questions">{{ tr("Browse saved research ↗") }}</a>{% endif %}
+    </section>
+    {% if cards|length>1 %}<section class="secondary-stories"><h2>{{ tr("Also worth your time") }}</h2>
+      {% for u in cards[1:3] %}<div class="story-line"><h3><a href="{{ u.url }}">{{ u.title }}</a></h3></div>{% endfor %}
+    </section>{% endif %}
+    {% if cards|length>3 %}<details><summary>{{ tr("More to revisit ({0})", cards|length-3) }}</summary>
+      {% for u in cards[3:] %}<p><a href="{{ u.url }}">{{ u.title }}</a></p>{% endfor %}
+    </details>{% endif %}
+  </div>
+  <aside class="desk-rail"><section class="rail-block"><div class="rail-heading"><h2>{{ tr("Research library") }}</h2></div>
+    <a class="rail-row" href="/questions"><b>{{ tr("Find a question") }}</b><span>↗</span></a>
+    <a class="rail-row" href="/questions/history"><b>{{ tr("Run history") }}</b><span>↗</span></a>
+    <a class="rail-row" href="/questions/trial"><b>{{ tr("Design trial") }}</b><span>{{ trial_count }}/10 ↗</span></a>
+    {% if checked %}<p>{{ tr("{0} routine {1} in the past 24 hours.", checked, tr('check') if checked==1 else tr('checks')) }}</p>{% endif %}
+  </section></aside>
+</div>

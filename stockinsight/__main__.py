@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import secrets
 import socket
 import sqlite3
 import sys
@@ -23,6 +22,19 @@ def display(obj):
     print(json.dumps(obj, indent=2, ensure_ascii=True))
 
 
+def _scenario_file(path):
+    if path is None:
+        return None
+    with path.open("rb") as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("Hypothetical inputs exceed 16 KiB.")
+    scenario = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(scenario, dict):
+        raise ValueError("Use a JSON object for hypothetical inputs.")
+    return scenario
+
+
 def select(db, value):
     options = universe.universe(db)["instruments"]
     exact = [i for i in options if i["id"] == value]
@@ -39,6 +51,16 @@ def print_case(record):
     print(f"Case {record['id']} | {record['instrument']['ticker']} | {record['jobs'][0]['state']}")
     if record["cutoff"]:
         print("Public-information cutoff", record["cutoff"])
+    guide = record["jobs"][0].get("guidance")
+    if guide:
+        print("Current request", guide["original_request"])
+        print("Provisional scope", guide["interpreted_goal"])
+        for text in (*guide["scope_notes"], *(p["qualification"] for p in guide["premises"]), *guide["next_checks"]):
+            print(text)
+        for url in guide["method_references"]:
+            print(url)
+        if record["jobs"][0]["state"] == "discussed":
+            return
     if not record["briefs"]:
         print(record["jobs"][0]["detail"] or "No accepted interpretation")
         return
@@ -81,26 +103,65 @@ def build_parser():
     app.add_argument("--data-dir", type=Path, help="Private workspace directory")
     app.add_argument("--fixture", action="store_true", help="Use the isolated fixture workspace")
     actions = app.add_subparsers(required=True, dest="action")
+    from .portfolio_cli import add_commands
+    add_commands(actions)
+    library=actions.add_parser("questions",help="Index, search, publish or sync saved research")
+    commands=library.add_subparsers(dest="question_command",required=True)
+    commands.add_parser("index")
+    commands.add_parser("search").add_argument("query",nargs="?",default="")
+    section=commands.add_parser("read",help="Read a saved question or an exact selection")
+    section.add_argument("question")
+    section.add_argument("--edition")
+    section.add_argument("--section")
+    commands.add_parser("pending",help="Read waiting inquiries and evidence watches for this desk")
+    reply=commands.add_parser("answer",help="Answer a queued inquiry using a saved edition")
+    reply.add_argument("request_id")
+    reply.add_argument("--edition",required=True)
+    reply.add_argument("--answer",required=True)
+    commands.add_parser("publish").add_argument("finding",type=Path)
+    commands.add_parser("sync")
     for name in ("demo", "doctor", "universe", "cases", "fiscal-discover"):
         actions.add_parser(name)
+    actions.add_parser("monitor-status", help="Show public source health, current events and price coverage")
+    impact = actions.add_parser("impact-research", help="Investigate one frozen monitoring event using free public catalogs")
+    impact.add_argument("event_id")
+    impact.add_argument("version", type=int)
+    impact.add_argument("--as-of", help="Replay using only material received through this timestamp")
+    impact.add_argument("--budget", type=int, default=8, help="Maximum linked sources, from 1 to 16")
+    impact.add_argument("--term", action="append", default=[], help="Additional local search term")
+    impact.add_argument("--local-only", action="store_true", help="Search only material already on this desk")
+    watch = actions.add_parser("impact-watch", help="Follow new desk evidence for a saved impact report")
+    watch.add_argument("edition")
+    watch.add_argument("choice", choices=("status", "start", "stop"))
+    hist = actions.add_parser("monitor-history", help="Read event versions available at an observation cutoff")
+    hist.add_argument("--as-of", required=True, help="UTC or offset timestamp")
+    poll = actions.add_parser("monitor-check", help="Run one due public source check in this workspace")
+    poll.add_argument("--source", help="Select one eligible source ID from monitor-status")
     verify = actions.add_parser("verify-sources")
     verify.add_argument("--after", default="", help="Continue a previous page of verification")
     for name, field in (
         ("accept", "snapshot_id"),
         ("case", "case_id"),
         ("run-job", "job_id"),
+        ("cancel-job", "job_id"),
         ("continue", "case_id"),
         ("review", "brief_id"),
         ("fiscal-probe", "listing"),
     ):
         command = actions.add_parser(name)
         command.add_argument(field)
+        if name == "continue":
+            command.add_argument("--question", help="Investigate a revised question on the same case")
+            command.add_argument("--scenario-file", type=Path, help="Optional JSON with revised hypothetical inputs")
         if name in ("continue", "run-job"):
             command.add_argument("--engine", choices=("local", "device", "responses"))
     file = actions.add_parser("import-list")
     file.add_argument("file", type=Path)
     file.add_argument("--source", default="personal")
     file.add_argument("--complete", action="store_true", help="Declare this a full replacement snapshot")
+    binding = actions.add_parser("watch-file", help="Watch the selected complete instrument file while the desk runs")
+    binding.add_argument("file", type=Path)
+    binding.add_argument("--source", required=True)
     cap = actions.add_parser("capture")
     cap.add_argument("listing")
     cap.add_argument("--provider", choices=tuple(sources_calendar.ROUTE_LABELS), default="issuer")
@@ -127,6 +188,7 @@ def build_parser():
     ask.add_argument("--engine", choices=("local", "device", "responses"))
     ask.add_argument("--cutoff", help="Historical public-information cutoff with UTC offset")
     ask.add_argument("--queue", action="store_true", help="Save for later execution")
+    ask.add_argument("--scenario-file", type=Path, help="Optional JSON with hypothetical weights, returns or fill prices")
     server = actions.add_parser("serve", aliases=["run"])
     server.add_argument("--port", type=int, default=8765, choices=range(1024, 65536), metavar="PORT")
     server.add_argument("--open", action="store_true")
@@ -136,6 +198,65 @@ def build_parser():
 
 def operate(db, args):
     name = args.action
+    from . import backup
+    if backup.inspecting(db) and not (name in ("doctor","universe","cases","case","passages","compare","verify-sources","export-case","monitor-status","monitor-history")
+            or name=="questions" and args.question_command in ("read","search","pending")
+            or name=="impact-watch" and args.choice=="status"):
+        raise ValueError("This is an inspection copy. Open its private Backup & recovery page to take over before changing research.")
+    if name == "impact-research":
+        from . import impact_research
+        display(impact_research.run(db, args.event_id, args.version, cutoff=args.as_of, budget=args.budget,
+                                    terms=args.term, public=not args.local_only))
+        return 0
+    if name == "impact-watch":
+        from . import impact_watch
+        result = (impact_watch.status(db, args.edition) if args.choice == "status" else
+                  impact_watch.configure(db, args.edition, enabled=args.choice == "start"))
+        display(result)
+        return 0
+    if name in ("monitor-status", "monitor-history", "monitor-check"):
+        from . import monitor_market, monitor_stream
+        if name == "monitor-status":
+            display(monitor_stream.dashboard(db))
+        elif name == "monitor-history":
+            display(monitor_stream.history(db, args.as_of))
+        else:
+            sources = monitor_stream._sources(db, monitor_market.scope(db))
+            if args.source and args.source not in sources:
+                raise ValueError("Select an enabled source in the current scope.")
+            chosen = {args.source: sources[args.source]} if args.source else sources
+            source = monitor_stream.tick(db, sources=chosen)
+            receipt = db.execute("SELECT * FROM feed_checks WHERE source_id=? ORDER BY id DESC LIMIT 1",
+                                 (source,)).fetchone() if source else None
+            display({"checked": source, "receipt": dict(receipt) if receipt else None})
+            return int(bool(receipt and receipt["result"] not in ("200", "304")))
+        return 0
+    if name=="questions":
+        from . import question_findings, question_sources, question_sync, questions
+        question_sources.index_existing(db,force=args.question_command=="index")
+        if args.question_command=="publish":
+            display(question_findings.publish_finding(db,json.loads(args.finding.read_text(encoding="utf-8-sig"))))
+        elif args.question_command=="sync":
+            if not os.environ.get("STOCKINSIGHT_READER_URL") or not os.environ.get("STOCKINSIGHT_READER_PUBLISH_KEY") or is_fixture(db):
+                raise ValueError("Configure a private reader destination on the trial desk.")
+            while question_sync.tick(db,force=True):
+                pass
+            display({"synchronized":True})
+        elif args.question_command=="read":
+            display(questions.read(db,args.question,args.edition,args.section,personal=True))
+        elif args.question_command=="pending":
+            display(questions.pending(db,personal=True))
+        elif args.question_command=="answer":
+            from . import question_mcp
+            display(question_mcp.call(db,"answer_question_request",{"request_id":args.request_id,
+                "answer":args.answer,"evidence_edition":args.edition},personal=True))
+        else:
+            display(questions.search(db,getattr(args,"query",""),personal=True))
+        return 0
+    if name == "portfolio":
+        from .portfolio_cli import run
+        display(run(db, args))
+        return 0
     if name == "demo":
         return demo(db)
     if name=="export-case":
@@ -152,6 +273,10 @@ def operate(db, args):
         result = universe.import_file(db, args.file, complete=args.complete, source_id=args.source)
         display(result)
         return int(result["state"] == "rejected")
+    if name == "watch-file":
+        from . import watch_files
+        display(watch_files.bind(db, args.source, args.file))
+        return 0
     if name == "accept":
         candidate = universe.accept_candidate(db, args.snapshot_id)
         display(candidate)
@@ -216,7 +341,7 @@ def operate(db, args):
                 raise ValueError("Select a unique observation from passages for this listing")
             return matches[0]
 
-        display(evidence.compare(observation(args.current), observation(args.baseline), "period_trend"))
+        display(evidence.compare_current(observation(args.current), observation(args.baseline), "period_trend"))
     elif name in ("fiscal-discover", "fiscal-probe"):
         result = (
             providers.discover_fiscal(db)
@@ -225,13 +350,16 @@ def operate(db, args):
         )
         display(result)
         return int(result["status"] != "ok")
+    elif name == "cancel-job":
+        print("Cancelled assignment in case", research.cancel(db, args.job_id))
     elif name == "review":
         research.review(db, args.brief_id)
     elif name in ("run-job", "ask", "continue"):
         if name == "ask":
-            job = research.ask(db, select(db, args.listing)["id"], args.question, cutoff=args.cutoff)
+            job = research.ask(db, select(db, args.listing)["id"], args.question, cutoff=args.cutoff,
+                               scenario=_scenario_file(args.scenario_file))
         elif name == "continue":
-            job = research.continuation(db, args.case_id)
+            job = research.continuation(db, args.case_id, question=args.question, scenario=_scenario_file(args.scenario_file))
         else:
             job = args.job_id
         row = db.execute("SELECT case_id FROM jobs WHERE id=?", (job,)).fetchone()
@@ -242,9 +370,37 @@ def operate(db, args):
             return 0
         engine = args.engine or ("device" if not is_fixture(db) and local_research.model_available() else "local")
         brief = research.run_job(db, job, engine=engine)
-        print_case(workspace.case_detail(db, row[0]))
-        return int(brief is None)
+        case = workspace.case_detail(db, row[0])
+        print_case(case)
+        return int(brief is None and not any(j["id"] == job and j["state"] == "discussed" for j in case["jobs"]))
     return 0
+
+
+def serve_desk(path, port, code, *, browser=False, terminal=True, desktop=None, started=None, csrf=None):
+    from .web import application
+    import uvicorn
+
+    url = f"http://127.0.0.1:{port}"
+    with closing(socket.socket()) as listener:
+        if os.name == "nt":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
+        def request_stop():
+            server.should_exit = True
+
+        app = application(path, port, code, request_stop=request_stop, desktop=desktop, started=started,csrf=csrf)
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, proxy_headers=False,
+                                access_log=False, server_header=False)
+        server = uvicorn.Server(config)
+        if terminal:
+            print(f"Open {url}\nUsername: research\nTerminal password: {code}\nCtrl+C stops the private desk.",
+                  flush=True)
+        if browser:
+            webbrowser.open(url + "/today")
+        server.run(sockets=[listener])
+        if not server.started:
+            raise OSError("The workspace could not start. Check its scheduler and port.")
 
 
 def main(argv=None):
@@ -255,44 +411,18 @@ def main(argv=None):
     try:
         if args.action in ("serve", "run") and args.background and os.name != "nt":
             raise ValueError("The taskbar launcher requires a Windows desktop session.")
+        if args.action in ("serve","run") and args.background:
+            from .launcher import start_tray_desk
+            start_tray_desk(folder.resolve(),args.port,fixture=fixture)
+            return 0
         with closing(connect(path, fixture=fixture)) as db:
             if args.action not in ("serve", "run"):
                 return operate(db, args)
-        from .web import application
-        import uvicorn
-
-        code = secrets.token_urlsafe(24)
         os.environ["STOCKINSIGHT_DESK_PORT"] = str(args.port)
-        url = f"http://127.0.0.1:{args.port}"
-        with closing(socket.socket()) as listener:
-            listener.bind(("127.0.0.1", args.port))
-            listener.listen()
-            def request_stop():
-                server.should_exit = True
+        from .launcher import browser_login
 
-            config = uvicorn.Config(
-                application(path, args.port, code, request_stop=request_stop),
-                host="127.0.0.1",
-                port=args.port,
-                proxy_headers=False,
-                access_log=False,
-                server_header=False,
-            )
-            server = uvicorn.Server(config)
-            if not args.background:
-                print(
-                    f"Open {url}\nUsername: research\nTerminal password: {code}\nCtrl+C stops the private desk.",
-                    flush=True,
-                )
-            if args.open:
-                webbrowser.open(url + "/today")
-            if args.background:
-                from .launcher import background_session
-                from . import windows_tray
-                with windows_tray.running(args.port, code, request_stop), background_session(folder, args.port, code):
-                    server.run(sockets=[listener])
-            else:
-                server.run(sockets=[listener])
+        password, csrf = browser_login(folder)
+        serve_desk(path, args.port, password, browser=args.open, csrf=csrf)
         return 0
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(str(exc), file=sys.stderr)

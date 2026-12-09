@@ -1,0 +1,12 @@
+<a class="back-link" href="/questions">{{ tr("← Research library") }}</a>
+<h1>{{ tr("Compare companies") }}</h1>
+{% if lists %}<form class="compare-source" action="/research/compare"><label>{{ tr("Watchlist") }}
+<select name="source">{% for s in lists %}<option value="{{ s.id }}"{% if s.id==group.id %} selected{% endif %}>{{ s.alias }}</option>{% endfor %}</select></label><button>{{ tr("Open list") }}</button></form>
+{% if members|length >= 2 %}<form class="compare-form" method="post" action="/actions/selection">{{ token() }}
+<input type="hidden" name="source" value="{{ group.id }}">
+<div class="company-work">{% for field,title,choice in [('left','First company',first),('right','Second company',second)] %}<label>{{ tr(title) }}<select name="{{ field }}" required>{% for m in members %}<option{% if m.label==choice %} selected{% endif %}>{{ m.label }}</option>{% endfor %}</select></label>{% endfor %}</div>
+<label>{{ tr("Quarter-end anchor") }}<input type="date" name="quarter" required value="{{ quarter }}"></label>
+<details><summary>{{ tr("Historical cutoff") }}</summary><label>{{ tr("Only use information held by this instant") }}<input name="cutoff" placeholder="YYYY-MM-DDThh:mm:ssZ"></label></details>
+<p class="meta">{{ tr("Compare reported revenue growth and operating margins. Each result keeps the figures and sources available at its cutoff.") }}</p><button>{{ tr("Save comparison") }}</button></form>
+{% else %}<p>{{ tr("This list needs two accepted members for a comparison.") }}</p>{% endif %}
+{% else %}<p>{{ tr("Choose two companies from an accepted list.") }} <a href="/universe#import-list">{{ tr("Add a watchlist") }}</a></p>{% endif %}

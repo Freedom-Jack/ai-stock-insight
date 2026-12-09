@@ -1,0 +1,9 @@
+{% for snap in history %}<details{% if loop.first %} open{% endif %}><summary>
+  {% if snap.is_baseline %}{{ tr("File baseline") }}{% else %}{{ tr("Accepted list") }}{% endif %} {{ tr("· {0} · {1} members", snap.accepted_at, snap.members|length) }}</summary>
+  <small>{{ tr("Observed {0} · file modified {1} · removed {2}", snap.first_checked_at or snap.observed_at, snap.modified_at or tr('unknown'), snap.removed) }}</small>
+  {% if snap.previous_check %}<p>{{ tr("Membership changed between the successful observation at {0} and discovery at {1}.", snap.previous_check, snap.discovered_at) }}</p>{% endif %}
+  {% if snap.removed_labels %}<p>{{ tr("Removed from this named list · {0}", snap.removed_labels|join(', ')) }}</p>{% endif %}
+  <ol>{% for m in snap.members %}<li>{{ m.label }}{% if not m.instrument_id %} {{ tr("· historical identity unresolved") }}{% endif %}
+  {% if m.added and not snap.is_baseline %} · {% if m.first_seen_at and m.first_seen_at < snap.observed_at %}{{ tr("rejoined") }}{% else %}{{ tr("added") }}{% endif %}{% endif %}
+  {% if m.first_seen_at %} {{ tr("· first observed {0}", m.first_seen_at) }}{% endif %}</li>{% endfor %}</ol>
+</details>{% endfor %}

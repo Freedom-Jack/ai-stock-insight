@@ -1,0 +1,96 @@
+{% macro money(value, signed=false) -%}
+{{- format_loss(value,packet.currency,1,packet.get('unit','amount')=='weight',signed) -}}
+{%- endmacro %}
+{% macro hidden(name,value) -%}<input type="hidden" name="{{ name }}" value="{{ value }}">{%- endmacro %}
+{% macro arrangement(row, buy) -%}
+  {% if row.key == 'cash' -%}{{ tr('Buy {0} with cash', buy) }}
+  {%- elif row.key == 'baseline' -%}{{ tr('Keep current positions') }}
+  {%- elif row.funding -%}{{ tr('Sell {0} to buy {1}', row.funding, buy) }}
+  {%- else -%}{{ tr('Switch from a holding') }}{%- endif %}
+{%- endmacro %}
+{% macro snapshot(r) -%}{{ r.as_of }} · {{ r.kind|replace('_',' ') }} · {{ r.currency }} · {{ r.unit }} · {{ r.ref[:8] }}{%- endmacro %}
+<div class="funding-view">
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+{% if view=='funding' %}
+<div class="page-heading"><h1>{{ tr("Compare portfolio funding") }}</h1><a class="text-action" href="/portfolio">{{ tr("Snapshots & scenarios ↗") }}</a></div>
+{% if origin %}<p>{{ tr("Research at {0} ·", origin.as_of) }} <a href="{{ origin.url }}">{{ origin.title }}</a></p>{% endif %}
+{% if refs and not packet and not origin %}
+<h2>{{ tr("Select a portfolio snapshot") }}</h2><p>{{ tr("Use the same dated holdings to compare keeping the portfolio, adding with cash, and funding a purchase by selling another holding.") }}</p>
+<div class="snapshot-list">{% for r in refs %}<a class="snapshot-row" href="/portfolio/funding?snapshot_ref={{ r.ref }}"><strong>{{ r.kind|replace('_',' ')|capitalize }}<small>{{ r.position_source }}</small></strong><span>{{ tr("{0} positions", r.members) }}<br>{{ tr("{0} sessions", r.sessions) }}</span><time>{{ r.as_of[:10] }} <b>→</b></time></a>{% endfor %}</div>
+{% else %}
+<form method="get" action="/portfolio/funding">
+{% if origin %}{{ hidden('source',origin.id) }}<label>{{ tr("Company from this research") }} <select name="subject" required><option value="">{{ tr("Choose a company") }}</option>
+{% for t in origin.targets %}<option value="{{ t.key }}" {% if form.subject==t.key %}selected{% endif %}>{{ t.role }} · {{ t.name }}{% if t.cik %} {{ tr("· CIK {0}", t.cik) }}{% endif %}</option>{% endfor %}</select></label>{% endif %}
+{% if refs %}<label>{{ tr("Local portfolio snapshot") }} <select name="snapshot_ref" required><option value="">{{ tr("Choose a frozen input") }}</option>{% for r in refs %}<option value="{{ r.ref }}" {% if form.snapshot_ref==r.ref %}selected{% endif %}>{{ snapshot(r) }}</option>{% endfor %}</select></label>
+<button>{{ tr("Use selected inputs") }}</button>{% else %}<p>{{ tr("No private snapshot has been selected or imported.") }} <a href="/portfolio">{{ tr("Import a frozen portfolio") }}</a>.</p>{% endif %}</form>
+{% endif %}
+{% if lists %}<details{% if not refs %} open{% endif %}><summary>{{ tr("Use a hypothetical equal-weight named list") }}</summary>
+<form method="post" action="/portfolio/funding/model">{{ token() }}{{ hidden('source',form.source or '') }}{{ hidden('subject',form.subject or '') }}
+<label>{{ tr("Named list") }} <select name="list">{% for l in lists %}<option value="{{ l.id }}">{{ l.alias }}</option>{% endfor %}</select></label>
+<label>{{ tr("Frozen price input") }} <select name="prices"><option value="">{{ tr("Model weights only · prices unavailable") }}</option>{% for r in refs if r.currency=='USD' %}<option value="{{ r.ref }}">{{ snapshot(r) }}</option>{% endfor %}</select></label>
+<p>{{ tr("Each member receives an equal modeled weight. Starting cash is zero. Actual holdings require a separately selected portfolio snapshot.") }}</p><button>{{ tr("Create local hypothetical model") }}</button></form></details>{% endif %}
+{% if packet and (not origin or selected) %}
+<section><h2>{{ packet.kind|replace('_',' ')|capitalize }}</h2>
+<p>{{ packet.position_source }} · {{ packet.as_of }} · {{ packet.currency }} · {{ packet.get('unit','amount') }} · {{ packet.return_basis }}</p>
+{% if packet.kind=='equal_weight_watchlist' %}<p><strong>{{ tr("Hypothetical equal-weight model") }}</strong> {{ tr("· membership observed {0}. This model assumes equal weights for the selected list.", packet.membership_as_of) }}</p>{% endif %}
+<details><summary>{{ tr("Price coverage and listing identities") }}</summary><p>{{ tr("{0} through {1} · {2} expected closes per security. Cash has a zero scenario return.", packet.calendar[0], packet.calendar[-1], packet.calendar|length) }}</p>
+<ul>{% for s in symbols %}{% set m=packet.get('sources',{}).get(s,{}) %}<li>{{ tr("{0} · {1}/{2} closes · {3} {4}", s, packet.series.get(s,{})|length, packet.calendar|length, m.name or '', m.exchange_mic or '') }} {% if m.cik %}CIK {{ m.cik }}{% endif %} {{ m.gap or '' }}</li>{% endfor %}</ul></details>
+<form method="post" action="/portfolio/funding/compare">{{ token() }}{{ hidden('source',form.source or '') }}{{ hidden('subject',form.subject or '') }}
+{{ hidden('snapshot_ref',form.snapshot_ref) }}{{ hidden('unit',packet.get('unit','amount')) }}
+{% if selected %}<p>{{ tr("Selected {0} · {1}", selected.role|lower, selected.name) }} {% if selected.cik %} {{ tr("· CIK {0}", selected.cik) }}{% endif %}</p>{% endif %}
+<datalist id="funding-symbols">{% for s in symbols %}<option value="{{ s }}">{{ packet.get('sources',{}).get(s,{}).get('name','') }}</option>{% endfor %}</datalist>
+<label>{{ tr("Security to buy") }} <input list="funding-symbols" name="buy" value="{{ form.buy or (selected.ticker if selected and selected.ticker else '') }}" maxlength="24" required></label>
+{% if selected %}<details{% if error %} open{% endif %}><summary>{{ tr("Listing identity or historical alias") }}</summary><p>{{ tr("Choose the specific share class. If the snapshot lacks matching issuer or venue evidence, enter the date, security, venue and source you verified at the snapshot cutoff.") }}</p>
+<label>{{ tr("Dated listing evidence") }} <input name="attestation" value="{{ form.attestation or '' }}" maxlength="600" placeholder="{{ tr("YYYY-MM-DD · symbol, exchange, source") }}"></label></details>{% endif %}
+<label>{{ tr('Increase in percentage points of model capital') if packet.get('unit')=='weight' else tr('Amount to add in ') ~ packet.currency }} <input name="amount" type="number" min="0" step="any" required value="{{ form.amount or '' }}"></label>
+<label>{{ tr("Holding to sell for the switch") }} <select name="sell"><option value="">{{ tr("No funding holding selected") }}</option>{% for s,v in packet.positions|dictsort if s!='CASH' and v>0 %}<option value="{{ s }}" {% if form.sell==s %}selected{% endif %}>{{ s }} · {{ money(v) }}</option>{% endfor %}</select></label>
+<p>{{ tr("Available cash · {0}", money(packet.positions.get('CASH',0))) }}</p>
+<label>{{ tr("Stress benchmark") }} <input name="benchmark" list="funding-symbols" maxlength="24" value="{{ form.benchmark or '' }}" required></label>
+<label>{{ tr("Trading sessions in window") }} <input type="number" name="window" min="1" max="1260" value="{{ form.window or packet.calendar|length-1 }}" required></label>
+<label>{{ tr("Worst sessions to compare") }} <input type="number" name="count" min="1" max="1260" value="{{ form.count or [25,packet.calendar|length-1]|min }}" required></label>
+<label>{{ tr("Private reason for considering this funding choice") }} <textarea name="note" rows="2" maxlength="1500">{{ form.note or '' }}</textarea></label>
+<button>{{ tr("Compare all three arrangements") }}</button></form></section>{% endif %}
+{% if history %}<h2>{{ tr("Saved private comparisons") }}</h2><ul>{% for r in history %}<li><a href="/portfolio/funding/results/{{ r.id }}">{{ r.buy }} · {{ r.benchmark }} · {{ r.market_cutoff }}</a></li>{% endfor %}</ul>{% endif %}
+{% else %}
+<a href="/portfolio/funding">{{ tr("Private funding comparisons") }}</a><h1>{{ tr("Funding {0}", record.buy) }}</h1>
+<p>{{ tr("{0} · {1} · {2} · {3} · market cutoff {4}.", packet.kind|replace('_',' ')|capitalize, packet.position_source, packet.currency, record.unit, record.market_cutoff) }}</p>
+{% if record.origin %}<p>{{ record.target.role }} · {{ record.target.name }} · <a href="{{ record.origin.url }}">{{ tr("Return to {0}", record.origin.title) }}</a> {{ tr("· research cutoff {0}.", record.origin.as_of) }}</p>{% endif %}
+<p>{{ record.identity }}</p>
+{% for conflict in old_conflicts %}<p role="alert"><strong>{{ tr("Unverified historical result") }}</strong> · {{ conflict }}</p>{% endfor %}
+{% for s,reason in record.get('identity_gaps',{}).items() %}<p>{{ tr("{0} Returns for {1} are unavailable for this comparison.", reason, s) }}</p>{% endfor %}
+{% if packet.kind=='equal_weight_watchlist' %}<p><strong>{{ tr("Hypothetical equal-weight named list") }}</strong> {{ tr("· membership {0}.", packet.membership_as_of) }}</p>{% endif %}
+{% if record.note %}<p><strong>{{ tr("Your private reason") }}</strong> · {{ record.note }}</p>{% endif %}
+<h2>{{ tr("Average one-day loss") }}</h2><p>{{ tr("Two ways to add {0} of {1}, compared with current positions on the same {2} stress days. Positive differences mean more loss. Negative differences mean less loss.", money(record.amount), record.buy, record.benchmark) }}</p>
+<p>{{ tr("Requested {0} return sessions through {1} · {2} selected by benchmark return.", record.window, packet.calendar[-1], record.count) }}{% if record.count==1 %} {{ tr("This sample contains a single historical day.") }}{% endif %}</p>
+{% if record.error %}<p>{{ record.error }}</p>{% elif result.status=='benchmark_gap' %}<p>{{ tr("Missing {0} returns on {1}. The requested worst days cannot be selected.", record.benchmark, result.benchmark_missing|join(', ')) }}</p>{% else %}<p>{{ tr("{0} worst of {1} sessions · {2}.", record.count, record.window, dates|join(', ')) }}</p>{% endif %}
+<div class="scroll" tabindex="0" aria-label="{{ tr("Compare all funding arrangements") }}"><table><thead><tr><th>{{ tr("Arrangement") }}</th><th>{{ tr("Whole portfolio loss") }}</th><th>{{ tr("Change from current") }}</th><th>{{ tr("Coverage of capital") }}</th></tr></thead><tbody>
+{% for r in rows %}<tr><th>{{ arrangement(r, record.buy) }}</th><td>{{ money(r.after.loss if r.after else none) }}</td>
+<td>{% if r.days %}<a href="#legs-{{ r.key }}">{{ money(r.delta,true) }}</a>{% else %}{{ money(r.delta,true) }}{% endif %}</td>
+<td>{% if r.after %}{{ tr("{0} · {1}/{2} positions", '%.2f%%'|format(100*r.after.covered_amount/total), r.after.covered_symbols|length, r.position_count) }}{% else %}{{ tr("Unavailable") }}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% for r in rows %}
+{% if r.reason %}<p><strong>{{ arrangement(r, record.buy) }}</strong> {{ tr("· {0} Available {1}.", r.reason, money(r.balance)) }}</p>{% endif %}
+{% if r.after and r.after.missing %}<p>{{ tr("{0} · missing", arrangement(r, record.buy)) }} {% for symbol,gaps in r.after.missing.items() %}{{ symbol }} ({{ gaps|join(', ') }}){% if not loop.last %}, {% endif %}{% endfor %}{{ tr(". Covered loss {0} on {1} of {2}.", money(r.after.covered_loss), money(r.after.covered_amount), money(total)) }}</p>{% endif %}
+{% if r.days %}<section id="legs-{{ r.key }}"><h3>{{ arrangement(r, record.buy) }}</h3>
+<p>{{ tr("Change from current {0} ·", money(r.delta,true)) }} {% if r.measured.missing %}{{ tr("missing returns for {0}", r.measured.missing|join(', ')) }}{% else %}{{ tr("both changed legs covered") }}{% endif %}.</p>
+<div class="scroll" tabindex="0" aria-label="{{ tr("{0} daily contributions", r.label) }}"><table><thead><tr><th>{{ tr("Session") }}</th><th>{{ tr("{0} return", record.benchmark) }}</th><th>{{ tr("Current loss") }}</th><th>{{ tr("Buy {0}", record.buy) }}</th><th>{{ tr("Draw {0}", r.funding) }}</th><th>{{ tr("Loss change") }}</th><th>{{ tr("After loss") }}</th></tr></thead><tbody>
+{% for d in r.days %}<tr><th>{{ d.day }}</th><td>{{ '%.2f%%'|format(d.benchmark*100) }}</td><td>{{ money(d.before) }}</td><td>{{ money(d.buy,true) }}</td><td>{{ money(d.fund,true) }}</td><td>{{ money(d.total,true) }}</td><td>{{ money(d.after) }}</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}{% endfor %}
+<p>{{ tr("Frozen {0}. Positions stay fixed on each sampled day. This calculation excludes execution costs, bid–ask spreads and taxes. These historical scenarios have no assigned future probability.", packet.return_basis) }}</p>
+{% if comparison %}<section><h2>{{ tr("Changes since the saved comparison") }}</h2><p><a href="/portfolio/funding/results/{{ comparison.old.id }}">{{ tr("Open previous private comparison") }}</a> · {{ comparison.old.market_cutoff }} · {{ comparison.old.benchmark }}.</p>
+<p>{{ tr("Position changes · {0}. Revised returns on common sessions · {1}.", comparison.changed|join(', ') or 'none', comparison.repriced|join(', ') or 'none') }}</p>
+<p>{{ tr("Earlier selected days · {0}. Current selected days · {1}.", comparison.days|join(', ') or 'unavailable', dates|join(', ') or 'unavailable') }}</p>
+<p>{{ tr("Previous price window · {0} through {1}. Current price window · {2} through {3}.", comparison.first, comparison.last, packet.calendar[[0,(packet.calendar|length-record.window-1)]|max], packet.calendar[-1]) }}</p>
+{% if comparison.old.benchmark!=record.benchmark %}<p>{{ tr("The securities and amount stayed fixed. Ranking sessions by {0} instead of {1} selected the dates above. Each day's difference is the loss on the purchase plus the loss avoided on its funding leg.", record.benchmark, comparison.old.benchmark) }}</p>{% endif %}
+{% if comparison.reversals %}<p><strong>{{ tr("Direction reversed relative to keeping current positions") }}</strong> · {{ comparison.reversals|join(', ') }}.</p>{% endif %}
+{% for r in rows if r.key!='baseline' %}<p>{{ tr("{0} · previous change {1} · current {2}.", arrangement(r, record.buy), money(comparison.old_delta.get(r.key),true), money(r.delta,true)) }}</p>{% endfor %}
+{% if comparison.coverage_before!=comparison.coverage_after %}<details open><summary>{{ tr("Coverage changed") }}</summary><p>{{ tr("Previous gaps · {0}", comparison.coverage_before|tojson) }}</p><p>{{ tr("Current gaps · {0}", comparison.coverage_after|tojson) }}</p></details>{% else %}<p>{{ tr("Coverage gaps unchanged.") }}</p>{% endif %}
+{% if comparison.changed or comparison.repriced or comparison.days!=dates %}<p>{{ tr("The difference reflects the inputs and sample days shown together.") }}</p>{% endif %}</section>{% endif %}
+{% if record.report %}<p><a href="/portfolio?report={{ record.report }}">{{ tr("Open the frozen scenario and original report") }}</a></p>{% endif %}
+{% if not request.state.inspecting %}
+<form method="post" action="/portfolio/funding/compare">{{ token() }}{{ hidden('previous',record.id) }}{{ hidden('snapshot_ref',record.snapshot) }}
+<label>{{ tr("Compare another stress benchmark") }} <input name="benchmark" list="other-benchmarks" required maxlength="24"></label>
+<datalist id="other-benchmarks">{% for s in symbols %}<option value="{{ s }}">{% endfor %}</datalist><button>{{ tr("Compare benchmark on the same snapshot") }}</button></form>
+<form method="post" action="/portfolio/funding/compare">{{ token() }}{{ hidden('previous',record.id) }}
+<label>{{ tr("Recheck with a local snapshot") }} <select name="snapshot_ref" required><option value="">{{ tr("Choose snapshot") }}</option>{% for r in refs %}<option value="{{ r.ref }}">{{ snapshot(r) }}</option>{% endfor %}</select></label><button>{{ tr("Recheck saved funding choices") }}</button></form>{% endif %}
+{% endif %}
+</div>

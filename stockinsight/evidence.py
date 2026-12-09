@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import providers
+from . import market_statements, providers
 from .db import is_fixture, now, uid, write
 
 
@@ -46,6 +46,11 @@ FIXTURE_PATH = (
     Path(__file__).resolve().parents[1] / "examples/stockinsight/evidence/nvda-synthetic-release.json"
 )
 MAX_DOCUMENT_BYTES = 2_000_000
+ANNUAL_FILING_BYTES = 24_000_000
+
+
+def document_limit(origin):
+    return ANNUAL_FILING_BYTES if origin in ("sec_customer_filing","sec_customer_counterparty","forecast_filing","forecast_release") else MAX_DOCUMENT_BYTES
 
 
 def utc(value):
@@ -87,16 +92,16 @@ def _is_link(metadata):
     )
 
 
-def _read_blob(path):
+def _read_blob(path, limit=MAX_DOCUMENT_BYTES):
     meta = path.lstat()
-    if _is_link(meta) or not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_DOCUMENT_BYTES:
+    if _is_link(meta) or not stat.S_ISREG(meta.st_mode) or meta.st_size > limit:
         raise ValueError("Invalid snapshot file type or size.")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError("Invalid snapshot file type.")
-        raw = stream.read(MAX_DOCUMENT_BYTES + 1)
-    if len(raw) > MAX_DOCUMENT_BYTES:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
         raise ValueError("Snapshot exceeds its size limit.")
     return raw
 
@@ -126,9 +131,37 @@ def _publish(staging, destination):
         _flush_directory(destination.parent)
 
 
-def _stage(conn, retention, raw):
+# Durable formats used by host-owned adapters. An unrecognized policy must not
+# fall through to the excerpt path, which still writes passages and FTS rows.
+_STORED_FORMATS = frozenset({
+    "full", "projection", "metadata", "selected_cells_and_hash", "rss_metadata_and_hash",
+    "calendar_observations_and_hash", "regulator_headlines_and_hash", "verified_excerpt_and_hash",
+    "selected_price_fields_and_file_hash", "supplier_observation_and_hash",
+})
+
+
+def require_source_use(rights, purpose):
+    """Enforce a trusted adapter's purpose declaration before using its content."""
+    if purpose not in {"interactive_read", "persist_source_content", "use_in_ai_eval"}:
+        raise ValueError("Unknown source use.")
+    if not isinstance(rights, dict) or rights.get(purpose) is not True:
+        raise ValueError(f"Source policy does not permit {purpose}.")
+
+
+def _require_storage(retention, rights, for_eval):
+    if retention not in _STORED_FORMATS:
+        raise ValueError("Source retention policy does not allow storage in the research desk.")
+    if rights is not None:
+        require_source_use(rights, "persist_source_content")
+    if for_eval:
+        require_source_use(rights, "use_in_ai_eval")
+
+
+def _stage(conn, retention, raw, *, rights=None, for_eval=False, origin=None):
     """Prepare full content before its short SQL transaction; published orphans are reusable."""
-    if len(raw) > MAX_DOCUMENT_BYTES:
+    _require_storage(retention, rights, for_eval)
+    limit=document_limit(origin)
+    if len(raw) > limit:
         raise ValueError("Source exceeds the snapshot size limit.")
     digest = hashlib.sha256(raw).hexdigest()
     if retention != "full":
@@ -143,7 +176,7 @@ def _stage(conn, retention, raw):
         _flush_directory(directory.parent)
         destination = directory / digest
         try:
-            if hashlib.sha256(_read_blob(destination)).hexdigest() == digest:
+            if hashlib.sha256(_read_blob(destination,limit)).hexdigest() == digest:
                 return digest, None
         except FileNotFoundError:
             pass
@@ -166,7 +199,7 @@ def _stage(conn, retention, raw):
 def document_bytes(conn, instrument_id, document_id):
     """Read an exact permitted version, including bodies embedded by older databases."""
     row = conn.execute(
-        "SELECT retention,version_hash,body FROM documents WHERE instrument_id=? AND id=?",
+        "SELECT retention,version_hash,body,origin FROM documents WHERE instrument_id=? AND id=?",
         (instrument_id, document_id),
     ).fetchone()
     if not row or row["retention"] != "full":
@@ -180,10 +213,10 @@ def document_bytes(conn, instrument_id, document_id):
         try:
             if directory is None or _is_link(directory.lstat()):
                 raise ValueError("Snapshot directory is unavailable.")
-            raw = _read_blob(directory / digest)
+            raw = _read_blob(directory / digest,document_limit(row["origin"]))
         except OSError:
             raise ValueError("Saved source file is missing or unreadable.") from None
-    if len(raw) > MAX_DOCUMENT_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+    if len(raw) > document_limit(row["origin"]) or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Saved source fails its SHA-256 integrity check.")
     return raw
 
@@ -230,14 +263,26 @@ def _save(
     precision,
     retention,
     fixture=False,
+    rights=None,
+    for_eval=False,
 ):
+    _require_storage(retention, rights, for_eval)
     digest, embedded = staged
+    if retention != "full" and embedded is not None:
+        raise ValueError("A projected source cannot store an embedded document body.")
     previous = conn.execute(
         "SELECT id,version_hash FROM documents WHERE instrument_id=? AND origin=? AND source_url=? ORDER BY commit_seq DESC LIMIT 1",
         (instrument_id, origin, url),
     ).fetchone()
     if previous and previous["version_hash"] == digest:
-        return previous["id"]
+        if origin not in market_statements.ROUTES:
+            return previous["id"]
+        # Identical RSS bytes can gain an eligible item or a verified article excerpt later.
+        saved = {tuple(r) for r in conn.execute(
+            "SELECT locator,text FROM evidence_passages WHERE document_id=?", (previous["id"],)
+        )}
+        if saved == {(locator, text) for locator, text, _, _ in rows}:
+            return previous["id"]
     doc_id = uid("doc")
     conn.execute(
         """INSERT INTO documents
@@ -522,7 +567,7 @@ def supports_actual(fact, cik):
         return False
     metric, unit, basis = fact.get("metric", ""), fact["unit"].casefold(), fact["share_basis"].casefold()
     currency = (fact.get("currency") or "").casefold()
-    if metric in {"gross_margin", "operating_margin", "dividend_yield"}:
+    if metric in {"gross_margin", "operating_margin", "profit_margin", "net_margin", "dividend_yield"}:
         return unit in {"%", "percent", "percentage", "ratio"} and basis == "total"
     if metric == "shares_outstanding":
         return unit in {"shares", "thousand shares", "million shares", "billion shares"}
@@ -535,7 +580,7 @@ def supports_actual(fact, cik):
             "common share",
             "per share",
         }
-    if metric in {"revenue", "net_income", "free_cash_flow", "share_repurchases", "total_dividends"}:
+    if metric in {"revenue", "operating_income", "net_income", "free_cash_flow", "share_repurchases", "total_dividends"}:
         return basis == "total" and unit in {
             currency,
             *(f"{currency} {scale}" for scale in ("thousand", "million", "billion", "trillion")),
@@ -543,34 +588,145 @@ def supports_actual(fact, cik):
     return False
 
 
-def compare(current, baseline, kind):
+COMPARISON_V1 = "compare_financials.v1"
+COMPARISON_V2 = "compare_financials.v2"
+MONEY_SCALES = {"": 0, "thousand": 3, "million": 6, "billion": 9, "trillion": 12}
+
+
+def _money_scale(fact):
+    currency = fact["currency"]
+    unit = fact["unit"].split() if isinstance(fact["unit"], str) else []
+    if (
+        fact["share_basis"] != "total"
+        or fact["metric"] not in {"revenue", "operating_income", "net_income", "free_cash_flow", "share_repurchases", "total_dividends"}
+        or not isinstance(currency, str)
+        or not re.fullmatch("[A-Z]{3}", currency)
+        or not 1 <= len(unit) <= 2
+        or unit[0] != currency
+        or (len(unit) == 2 and unit[1] not in MONEY_SCALES)
+    ):
+        raise ValueError("Incompatible financial unit.")
+    return MONEY_SCALES[unit[1] if len(unit) == 2 else ""]
+
+
+def compare_current(current, baseline, kind):
+    return compare(current, baseline, kind, method=COMPARISON_V2)
+
+
+def _margin_calculation(current, baseline, kind):
+    a, b = current["financial"], baseline["financial"]
+    if (not a.get("company") or a["company"] != b.get("company")
+            or any(f.get("role") != "actual" or f.get("share_basis") != "total" for f in (a, b))
+            or any(not all(f.get(k) for k in ("unit", "metric", "period_label")) for f in (a, b))
+            or not a.get("basis") or a["basis"] != b.get("basis")
+            or not a.get("duration") or a["duration"] != b.get("duration")):
+        raise ValueError("Margin inputs require reported totals for the same issuer, accounting basis and duration.")
+    period_a, period_b = _period(a), _period(b)
+    result = {
+        "kind": kind, "method": COMPARISON_V2, "basis": a["basis"],
+        "input_ids": [current["id"], baseline["id"]], "version_ids": [current["document_id"], baseline["document_id"]],
+        "current_period": a["period_label"], "baseline_period": b["period_label"],
+        "input_values": [a.get("value"), b.get("value")], "input_units": [a["unit"], b["unit"]],
+    }
+    with localcontext() as ctx:
+        ctx.prec = 100
+        x, y = _number(a.get("value")), _number(b.get("value"))
+        if kind == "net_margin":
+            if ((a["metric"], b["metric"]) != ("net_income", "revenue") or period_a != period_b
+                    or not a.get("currency") or a.get("currency") != b.get("currency")):
+                raise ValueError("Net margin requires net income and revenue for the same currency and exact period.")
+            scale = _money_scale(a) - _money_scale(b)
+            if y == 0:
+                raise ValueError("Net margin is undefined with zero revenue.")
+            x = x.scaleb(scale)
+            pct = (x / y * 100).quantize(Decimal("0.0000000001")).normalize()
+            result.update(metric="net_margin", net_margin_percent=format(pct, "f"),
+                          numerator=format(x, "f"), denominator=format(y, "f"), amount_unit=b["unit"],
+                          formula="100 × net income / revenue on the same monetary scale")
+        else:
+            if (a["metric"] != b["metric"] or a["metric"] not in {"profit_margin", "net_margin", "gross_margin", "operating_margin"}
+                    or period_b[1] >= period_a[0] or abs(((period_a[1]-period_a[0])-(period_b[1]-period_b[0])).days) > 7):
+                raise ValueError("Basis points require the same margin definition in comparable nonoverlapping periods.")
+            percent_scales = {"%": 1, "percent": 1, "percentage": 1, "ratio": 100}
+            if any(f["unit"].casefold() not in percent_scales for f in (a, b)):
+                raise ValueError("A source must specify percent or ratio for each margin.")
+            x *= percent_scales[a["unit"].casefold()]
+            y *= percent_scales[b["unit"].casefold()]
+            delta = x - y
+            result.update(metric=a["metric"], current_percent=format(x, "f"), baseline_percent=format(y, "f"),
+                          change_percentage_points=format(delta.normalize(), "f"), change_basis_points=format((100*delta).normalize(), "f"),
+                          formula="(later margin in percent − earlier margin in percent) × 100 basis points")
+    return result
+
+
+def compare(current, baseline, kind, *, method=COMPARISON_V1):
     """Two observed values on one declared basis. Percent difference is relative to |baseline|."""
     actual, other = current.get("financial"), baseline.get("financial")
     if not actual or not other or current["id"] == baseline["id"]:
         raise ValueError("Choose two distinct financial passages.")
     if current["fixture"] != baseline["fixture"]:
         raise ValueError("Synthetic and public evidence cannot be compared.")
-    for key in ("metric", "basis", "unit", "currency", "duration", "share_basis"):
+    if method not in (COMPARISON_V1, COMPARISON_V2):
+        raise ValueError("Unknown financial comparison version.")
+    if method == COMPARISON_V2 and kind in ("net_margin", "margin_change"):
+        return _margin_calculation(current, baseline, kind)
+    for key in ("metric", "basis", "currency", "duration", "share_basis"):
         if not actual.get(key) or actual[key] != other.get(key):
             raise ValueError(f"Incompatible financial {key}.")
+    scale_delta = 0
+    if not actual.get("unit") or not other.get("unit"):
+        raise ValueError("Incompatible financial unit.")
+    if actual["unit"] != other["unit"]:
+        if method == COMPARISON_V1:
+            raise ValueError("Incompatible financial unit.")
+        scale_delta = _money_scale(actual) - _money_scale(other)
     a_period, b_period = _period(actual), _period(other)
     if not actual.get("company") or not other.get("company"):
         raise ValueError("The company identity is required.")
     same_company = actual["company"] == other["company"]
-    if actual.get("role") != "actual":
+    guidance_revision = method == COMPARISON_V2 and kind == "guidance_revision"
+    if not guidance_revision and actual.get("role") != "actual":
         raise ValueError("The current input must be an actual observation.")
-    if kind == "actual_vs_expectation":
+    if guidance_revision:
+        if (not same_company or a_period != b_period
+                or any(f.get("role") != "issuer_guidance" for f in (actual, other))):
+            raise ValueError("A guidance revision requires two issuer guidance values for the same target period.")
+        prior_at, revised_at = baseline.get("published_at"), current.get("published_at")
+        if not prior_at or not revised_at:
+            raise ValueError("The two guidance editions need verified publication times.")
+        if len(prior_at) == 10:
+            prior_at += "T23:59:59.999999-12:00"
+        if len(revised_at) == 10:
+            revised_at += "T00:00:00+14:00"
+        if utc(prior_at) >= utc(revised_at):
+            raise ValueError("The previous guidance must precede the revision.")
+    elif kind == "actual_vs_expectation":
+        roles = {"issuer_guidance", "street_consensus", "model_estimate"}
+        if method == COMPARISON_V2:
+            roles.add("pre_release_estimate")
         if (
             not same_company
             or a_period != b_period
-            or other.get("role") not in ("issuer_guidance", "street_consensus", "model_estimate")
+            or other.get("role") not in roles
         ):
             raise ValueError("Expected and reported metrics must describe the same company and period.")
         # The dated baseline must precede the result's publication, not merely its later retrieval.
         if not current.get("published_at") or not baseline.get("available_at"):
             raise ValueError("The expectation's pre-release availability is unverified.")
-        if utc(baseline["available_at"]) >= utc(current["published_at"]):
+        release = current["published_at"]
+        if method == COMPARISON_V2 and re.fullmatch(r"\d{4}-\d\d-\d\d", release):
+            release += "T00:00:00+14:00"
+        if utc(baseline["available_at"]) >= utc(release):
             raise ValueError("The expectation must have been publicly available before the result.")
+        if method == COMPARISON_V2:
+            if utc(baseline.get("received_at")) >= utc(release):
+                raise ValueError("The expectation was received too late for a frozen pre-release comparison.")
+            publication = baseline.get("published_at")
+            if publication:
+                if re.fullmatch(r"\d{4}-\d\d-\d\d", publication):
+                    publication += "T23:59:59.999999-12:00"
+                if utc(publication) >= utc(release):
+                    raise ValueError("The expectation publication cannot be established before the result.")
     elif kind == "period_trend":
         if not same_company or other.get("role") != "actual" or b_period[1] >= a_period[0]:
             raise ValueError("Trend requires earlier and later nonoverlapping actuals for the same company.")
@@ -584,16 +740,30 @@ def compare(current, baseline, kind):
     a, b = _number(actual.get("value")), _number(other.get("value"))
     with localcontext() as ctx:
         ctx.prec = 80
+        if scale_delta:
+            a = a.scaleb(scale_delta)
         delta = a - b
         small_base = abs(b) <= Decimal("0.000001")
-        percent = None if small_base else (delta / abs(b) * 100).quantize(Decimal("0.0001"))
+        precise = None if small_base else delta / abs(b) * 100
+        percent = None if small_base else precise.quantize(Decimal("0.0001"))
+        extra = {}
+        if method == COMPARISON_V2:
+            extra["percent_change_precise"] = (
+                None if small_base else format(precise.quantize(Decimal("0.0000000001")).normalize(), "f")
+            )
+            if actual["unit"] != other["unit"]:
+                extra["conversion"] = {
+                    "input_id": current["id"], "original_value": actual["value"], "original_unit": actual["unit"],
+                    "to_unit": other["unit"], "multiplier": format(Decimal(1).scaleb(scale_delta), "f"),
+                }
     return {
+        **extra,
         "kind": kind,
-        "method": "compare_financials.v1",
+        "method": method,
         "metric": actual["metric"],
-        "unit": actual["unit"],
+        "unit": other["unit"],
         "basis": actual["basis"],
-        "current_value": str(a),
+        "current_value": format(a, "f") if scale_delta else str(a),
         "baseline_value": str(b),
         "current_period": actual["period_label"],
         "baseline_period": other["period_label"],
@@ -672,19 +842,20 @@ def _issuer_rows(raw, received):
     return rows
 
 
-def _sec_rows(raw, received, cik):
+def _sec_rows(raw, received, cik, *, tag=providers.SEC_TAG):
     body = json.loads(raw, parse_float=Decimal)
     if (
         not isinstance(body, dict)
         or str(body.get("cik")).zfill(10) != cik
         or body.get("taxonomy") != "us-gaap"
-        or body.get("tag") != providers.SEC_TAG
+        or tag not in (providers.SEC_TAG,"OperatingIncomeLoss") or body.get("tag") != tag
     ):
         raise ValueError("Unexpected EDGAR entity, taxonomy or concept.")
     units = body.get("units")
     if not isinstance(units, dict) or not isinstance(units.get("USD"), list):
         raise ValueError("Missing USD facts.")
     latest = {}
+    histories = {}
     for index, row in enumerate(units["USD"]):
         if not isinstance(row, dict):
             raise ValueError("Invalid XBRL fact shape.")
@@ -707,11 +878,13 @@ def _sec_rows(raw, received, cik):
                 "filed": str(filed),
                 "filed_precision": "day",
                 "accession": row["accn"],
-                "tag": providers.SEC_TAG,
+                "tag": tag, "scope":"consolidated",
+                "metric":"operating_income" if tag=="OperatingIncomeLoss" else "revenue",
             }
         )
         item = (filed, row["accn"], index, fact)
         key = (start, end)
+        histories.setdefault(key,[]).append((filed,row["accn"],Decimal(number)))
         if key not in latest or item[:2] > latest[key][:2]:
             latest[key] = item
         elif item[:2] == latest[key][:2] and number != latest[key][3]["value"]:
@@ -719,34 +892,53 @@ def _sec_rows(raw, received, cik):
     rows = []
     for key in sorted(latest, reverse=True)[:12]:
         _, _, index, fact = latest[key]
+        amount=Decimal(fact["value"])
+        first,accession=fact["filed"],fact["accession"]
+        for filed,matching_accession,value in sorted(histories[key],reverse=True):
+            if value!=amount:
+                break
+            first,accession=filed.isoformat(),matching_accession
+        fact["first_matching_filed"]=first
+        fact["first_matching_accession"]=accession
         # The cited cell is retrievable from the exact stored JSON bytes.
         rows.append((f"/units/USD/{index}/val", fact["value"], received, fact))
     return rows
 
 
-def claim_public(conn, instrument_id, provider, host):
+def claim_public(conn, instrument_id, provider, host, *, if_due=None, at=None):
     """Claim one bounded publisher access slot shared by all registered routes on that host."""
     from . import sources_calendar
+    from .filing_passages import ARCHIVE_HOST
     from .universe import instrument
 
     if is_fixture(conn):
         raise ValueError("A public source requires an ordinary workspace.")
     routes_by_host = {
+        "ir.amd.com": ["amd_ir"],
+        sources_calendar.CMA_HOST: ["cma_cases"],
         providers.ISSUER_HOST: ["issuer", "issuer_news", "nvda_excerpt"],
-        providers.SEC_HOST: ["sec", "sec_filing"],
+        providers.SEC_HOST: ["sec", "sec_operating", "sec_filing", "sec_index"],
+        ARCHIVE_HOST: ["sec_directory","sec_customer_filing","sec_customer_counterparty","forecast_filing"],
+        "ir.homedepot.com": ["forecast_release"],
         sources_calendar.MSFT_HOST: ["msft_excerpt"],
         providers.MSFT_CDN_HOST: ["msft_transcript"],
     }
     for name, (hostname, _, _) in sources_calendar.ROUTES.items():
         routes_by_host.setdefault(hostname, []).append(name)
+    for hostname in (providers.ISSUER_HOST,sources_calendar.MSFT_HOST):
+        routes_by_host[hostname].append("forecast_release")
     routes = routes_by_host.get(host, [])
     if provider not in routes:
         raise ValueError("Choose a registered provider and publisher host.")
+    if host in (providers.SEC_HOST, ARCHIVE_HOST):
+        routes = routes_by_host[providers.SEC_HOST] + routes_by_host[ARCHIVE_HOST]
     with write(conn) as seq:
-        instrument(conn,instrument_id)
+        instrument(conn,instrument_id,active=provider not in ("sec_customer_counterparty","forecast_release","forecast_filing"))
         # The source route identifies the cached document and the receipt. The
         # publisher's hostname determines who must observe a transport cooldown.
-        started = utc(now())
+        started = utc(at or now())
+        if if_due is not None and not if_due(started):
+            return {"status": "deferred"}
         stamp = datetime.fromisoformat(started)
         minute_ago = utc((stamp - timedelta(minutes=1)).isoformat())
         placeholders = ",".join("?" for _ in routes)
@@ -777,7 +969,7 @@ def claim_public(conn, instrument_id, provider, host):
 
 
 def capture_public(conn, instrument, provider="issuer"):
-    from . import filing_passages, issuer_news, sources_calendar
+    from . import disclosures, filing_passages, issuer_news, merger_sources, sources_calendar
     from .universe import instrument as lookup
 
     if is_fixture(conn):
@@ -786,11 +978,17 @@ def capture_public(conn, instrument, provider="issuer"):
             "message": "Use a local trial workspace for public captures.",
             "evidence_ids": [],
         }
-    identity = lookup(conn, instrument["id"])
+    if provider in market_statements.ROUTES:
+        from .universe import ensure_market_subject
+        identity = ensure_market_subject(conn)
+    else:
+        identity = lookup(conn, instrument["id"])
     instrument_id = identity["id"]
     cik = identity.get("cik")
-    market_calendar = provider in ("fed_calendar", "bls_calendar") and sources_calendar.eligible(identity, provider)
-    if not market_calendar and (not cik or not re.fullmatch(r"\d{10}", cik)):
+    if provider in merger_sources.LABELS and sources_calendar.eligible(identity, provider):
+        return merger_sources.capture(conn,identity,provider)
+    market_source = provider in {"fed_calendar", "bls_calendar", *market_statements.ROUTES} and sources_calendar.eligible(identity, provider)
+    if not market_source and (not cik or not re.fullmatch(r"\d{10}", cik)):
         return {
             "status": "unsupported",
             "message": "Source capture requires a resolved issuer CIK.",
@@ -816,9 +1014,11 @@ def capture_public(conn, instrument, provider="issuer"):
         )
         if provider == "cma_news":
             retention = "regulator_headlines_and_hash"
+        if provider in market_statements.ROUTES:
+            retention = "rss_metadata_and_hash"
         published = "2026-10-28" if provider == "msft_release" else None
         precision = "day (publisher)" if published else "publisher precision per event"
-    elif provider in ("sec", "sec_filing"):
+    elif provider in ("sec", "sec_operating", "sec_filing", "sec_index"):
         contact = providers.sec_contact()
         if not contact:
             return {
@@ -831,20 +1031,30 @@ def capture_public(conn, instrument, provider="issuer"):
         path = f"/api/xbrl/companyconcept/CIK{cik}/us-gaap/{providers.SEC_TAG}.json"
         title = "SEC EDGAR reported revenue · " + identity["ticker"]
         retention, published, precision = "full", None, "filing dates per fact"
-        if provider == "sec_filing":
+        if provider == "sec_operating":
+            path = f"/api/xbrl/companyconcept/CIK{cik}/us-gaap/OperatingIncomeLoss.json"
+            title = "SEC EDGAR consolidated operating income · " + identity["ticker"]
+        elif provider == "sec_filing":
             path = f"/submissions/CIK{cik}.json"
             title = "SEC filed 8-K passages · " + identity["ticker"]
             precision = "day (SEC filing index)"
+        elif provider == "sec_index":
+            path = f"/submissions/CIK{cik}.json"
+            title = "SEC recent filings index · " + identity["ticker"]
+            precision = "SEC acceptance timestamp or filing date per accession"
     else:
         return {"status": "unsupported", "message": "No matching named issuer source.", "evidence_ids": []}
     url = f"https://{host}{path}"
     started = utc(now())
     # Validate a stored full version before serving a cache hit. Reacquiring identical
     # bytes repairs a missing/corrupt file; a changed answer gets a distinct version.
+    cache_minutes = 1 if provider == "sec_index" else 60
+    if provider in market_statements.ROUTES:
+        cache_minutes = market_statements.INTERVAL_MINUTES - 1
     cached = conn.execute(
         """SELECT id,document_id,finished_at FROM source_checks WHERE instrument_id=? AND provider=? AND status='ok'
-           AND julianday(?) - julianday(finished_at) BETWEEN 0 AND 1.0/24 ORDER BY finished_at DESC LIMIT 1""",
-        (instrument_id, provider, started),
+           AND julianday(?) - julianday(finished_at) BETWEEN 0 AND ? ORDER BY finished_at DESC LIMIT 1""",
+        (instrument_id, provider, started, cache_minutes / 1440),
     ).fetchone()
     if cached:
         if retention == "full":
@@ -880,6 +1090,16 @@ def capture_public(conn, instrument, provider="issuer"):
             received = utc(now())
         if provider == "sec_filing":
             message = f"Retained {len(rows)} passages from SEC filed items."
+        elif provider == "sec_index":
+            rows = disclosures.index_rows(raw, received, cik)
+            filings = json.loads(raw)["filings"]
+            days = filings["recent"]["filingDate"]
+            window = f"{min(days)} through {max(days)}" if days else "empty recent array"
+            message = f"SEC recent array ({window}): {len(rows)} qualifying accessions."
+            previous = conn.execute("""SELECT max(finished_at) FROM source_checks WHERE instrument_id=?
+                                       AND provider='sec_index' AND status='ok'""", (instrument_id,)).fetchone()[0]
+            if previous and filings.get("files") and (not days or min(days) > previous[:10]):
+                message += " Coverage gap since the previous check; older SEC archive pages require review."
         elif provider == "issuer_news":
             rows = issuer_news.rows(raw, received)
             if not rows:
@@ -887,20 +1107,24 @@ def capture_public(conn, instrument, provider="issuer"):
             message = f"Read {len(rows)} dated issuer announcements."
         elif provider in sources_calendar.ROUTES:
             rows = sources_calendar.rows(provider, raw, received, cik=cik)
-            if not rows and provider != "cma_news":
+            if provider == "cisa_news":
+                rows = market_statements.with_assessment(conn, instrument_id, rows, received, providers._fetch)
+                received = utc(now())
+                rows = [(locator, text, received, fact) for locator, text, _, fact in rows]
+            if not rows and provider != "cma_news" and provider not in market_statements.ROUTES:
                 raise providers.SourceError(
                     "partial", "No recognizable observations in the named source edition."
                 )
             message = (
                 f"Read {len(rows)} observations from {title}."
-                if rows
+                if rows or provider in market_statements.ROUTES
                 else "No directly named issuer headline in the 20 checked regulator results."
             )
         elif provider == "issuer":
             rows = _issuer_rows(raw, received)
         else:
-            rows = _sec_rows(raw, received, cik)
-        if not rows and provider != "cma_news":
+            rows = _sec_rows(raw, received, cik,tag="OperatingIncomeLoss" if provider=="sec_operating" else providers.SEC_TAG)
+        if not rows and provider not in {"cma_news", "sec_index", *market_statements.ROUTES}:
             raise providers.SourceError(
                 "partial", "No qualifying reported standalone quarterly USD facts in the response."
             )
@@ -916,9 +1140,12 @@ def capture_public(conn, instrument, provider="issuer"):
     with write(conn) as seq:
         if status == "ok":
             try:
-                lookup(conn,instrument_id)
+                current = lookup(conn, instrument_id)
             except ValueError:
                 status, message = "unavailable", "The listing left the active watchlist during this source check."
+            else:
+                if cik and current["cik"] != cik:
+                    status, message = "unavailable", "The verified SEC issuer changed during this source check."
         if status == "ok":
             document_id = _save(
                 conn,
@@ -938,8 +1165,13 @@ def capture_public(conn, instrument, provider="issuer"):
                 r[0]
                 for r in conn.execute("SELECT id FROM evidence_passages WHERE document_id=?", (document_id,))
             ]
-            if provider in sources_calendar.CALENDARS or provider == "cma_news":
+            if provider in sources_calendar.PROJECTED_ROUTES:
                 sources_calendar.observe(conn,instrument_id,provider,document_id,_commit_seq=seq)
+            if provider in ("sec_index", "issuer_news"):
+                changes = disclosures.observe(conn, instrument_id, provider, document_id, check_id, received)
+                message += f" {changes} new or revised records."
+            if provider in ("sec_index", "issuer_news", "sec_filing"):
+                disclosures.associate_release(conn, current, seq, received)
         conn.execute(
             """UPDATE source_checks SET finished_at=?,status=?,detail=?,document_id=?,retry_at=?,commit_seq=? WHERE id=?""",
             (utc(now()), status, message, document_id, retry_at, seq, check_id),

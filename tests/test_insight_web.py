@@ -102,7 +102,7 @@ class PrivateDeskTest(unittest.TestCase):
 
     def test_form_investigation_citations_duplicate_post_and_review(self):
         self.sign_in()
-        status, headers, html = self.request("/")
+        status, headers, html = self.request("/research/new")
         self.assertEqual(status, 200)
         self.assertEqual(headers["cache-control"], "no-store")
         fields = FormFields(html).values

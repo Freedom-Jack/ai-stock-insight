@@ -13,6 +13,8 @@ from . import evidence
 from .db import is_fixture
 
 _METRICS = {
+    "net_margin": r"net (?:profit )?margin",
+    "profit_margin": r"profit margin",
     "revenue_per_share": r"(?:revenue|sales) per share",
     "dividend_yield": r"dividend yield",
     "shares_outstanding": r"(?:weighted average )?shares outstanding",
@@ -60,6 +62,8 @@ class Objective(Dimensions):
     bindings_complete: bool
     scoped_dimensions: dict
     latest_requirements: tuple
+    operation: str
+    supplied_values: tuple
 
     def dimensions_for(self, metric, period):
         return self.scoped_dimensions.get((metric, period), self)
@@ -157,8 +161,59 @@ def _bindings(q):
     return metrics, periods, tuple(dict.fromkeys(bindings)), complete, " ".join(c.residual for c in clauses)
 
 
+def margin_request(question):
+    """Recognize a ratio or percentage-point task while retaining extra scope for normal validation."""
+    from .guidance import active_request
+
+    q = active_request(question).strip()
+    number = r"(-?\d+(?:\.\d+)?)"
+    named = re.fullmatch(rf"(?:公司甲|该公司|这家公司)?(?:收入|营收)\s*{number}[、，,]\s*净利润\s*{number}"
+                         r"[，,]\s*净利率(?:是多少|多少)[？?。]?", q)
+    if named:
+        return "net_margin", (named[2], named[1]), "Calculate net income and revenue"
+    delta = re.fullmatch(rf"(毛利率|营业利润率|净利率|利润率)从\s*{number}\s*[%％](?:提高|增加|下降|降低|变化)?到\s*"
+                         rf"{number}\s*[%％][，,]\s*(?:提高|增加|降低|下降|变化|相差)?多少(?:个)?基点[？?。]?", q)
+    if delta:
+        metric = {"毛利率": "gross margin", "营业利润率": "operating margin",
+                  "净利率": "net margin", "利润率": "profit margin"}[delta[1]]
+        return "margin_change", (delta[3], delta[2]), f"Compare {metric}"
+    if re.search(r"\b(?:basis points?|bps|percentage[ -]points?)\b", q, re.I) and re.search(r"\bmargin\b", q, re.I):
+        return "margin_change", (), re.sub(r"\b(?:basis points?|bps|percentage[ -]points?)\b", "change", q, flags=re.I)
+    if re.search(r"\b(?:calculate|compute)\b", q, re.I) and re.search(r"\bnet (?:profit )?margin\b", q, re.I):
+        return "net_margin", (), re.sub(r"\bnet (?:profit )?margin\b", "net income and revenue", q, flags=re.I)
+    return "", (), q
+
+
+def _accounting_question(question):
+    from .guidance import active_request
+    operation, _, question = margin_request(active_request(question))
+    if operation:
+        return question
+    # Translate only a fully matched, single numerical request. Retain named
+    # issuers, periods and additional clauses for the ordinary scope checks.
+    surprise = re.fullmatch(
+        r"(?:我知道\s*beat\s*不保证涨[，,]\s*)?(?:请)?(?:只)?(?:计算|算一下|算)\s*"
+        r"(EPS|每股收益|收入|营收)\s*(?:的)?超预期(?:比例|幅度)[？?。]?", question.strip(), re.I,
+    )
+    if surprise:
+        metric = "revenue" if surprise[1] in ("收入", "营收") else "EPS"
+        return f"Calculate {metric} surprise"
+    simple = re.fullmatch(
+        r"(?:请帮我|请|帮我)?(?:计算|算一下|算|比较|看一下)?(英伟达|微软)?(?:最近)?(?:两季|两个季度|两期)?"
+        r"(收入|营收|每股收益)(?:的)?(环比|同比)(?:增长率|增幅|变化|是多少|增长)?[？?。]?",
+        question.strip(),
+    )
+    if simple:
+        issuer = {"英伟达": "NVIDIA ", "微软": "Microsoft "}.get(simple[1], "")
+        metric = "revenue" if simple[2] in ("收入", "营收") else "earnings per share"
+        trend = "sequential" if simple[3] == "环比" else "year over year"
+        scope = "latest " if "最近" in question else ""
+        return f"Compare {issuer}{scope}{trend} {metric}"
+    return question
+
+
 def objective(question):
-    q = question.casefold()
+    q = _accounting_question(question).casefold()
     metrics, periods, clauses, bindings_complete, remaining = _bindings(q)
     decision = re.search(r"\b(?:buy|buying|sell|selling|purchase|invest in)\b", q)
     # Accounting subjects such as shares outstanding and earnings per share
@@ -180,7 +235,9 @@ def objective(question):
         r"\b(?:nvda|nvidia|msft|microsoft)\s+(?:has\s+)?(?:fallen|fell|rose|rallied)\b", q
     ):
         price = True
-    consensus = decision or re.search(r"\b(?:consensus|surprise|expectations?|street estimates?)\b", q)
+    consensus = decision or re.search(r"\b(?:consensus|surprise|expectations?|street estimates?|earnings beat)\b|(?:\bbeat\b|beat了)|超预期|事前预期", q)
+    if consensus and re.search(r"tomorrow|next session|go up|upside|涨幅|上涨|能涨|必涨", q):
+        price = True
     checks = tuple(
         name for name, needed in (("historical_consensus", consensus), ("price_context", price)) if needed
     )
@@ -200,6 +257,9 @@ def objective(question):
         trend = "sequential"
     elif measured_change and (not price or _clause(financial_predicate).metrics):
         trend = "period_trend"
+    operation, supplied_values, _ = margin_request(question)
+    if operation:
+        trend = (trend or "period_trend") if operation == "margin_change" else ""
     global_dims = _dimensions(q)
     scoped = {}
     latest = []
@@ -235,6 +295,8 @@ def objective(question):
         bindings_complete=bindings_complete,
         scoped_dimensions=scoped,
         latest_requirements=tuple(dict.fromkeys(latest)),
+        operation=operation,
+        supplied_values=supplied_values,
     )
 
 
@@ -267,7 +329,7 @@ def required_checks(question):
 # shipment qualification. Admit questions written in its supported vocabulary.
 _FIXTURE_WORDS = set(
     """
-    a about actually after an and are as at available before between by can change changed changes
+    a about actually after an and are as at available before between by calculate compute can change changed changes
     compare compared comparing comparison conclusion could decision decline declined demand did difference
     disclosure do does drop dropped earnings establish established evidence expectations fall fallen fell filing
     first for from full fy25 fy2025 gaap go greater grew grow growing growth guarantee guarantees has have
@@ -282,6 +344,7 @@ _FIXTURE_WORDS = set(
 
 
 def fixture_supported(question):
+    question = _accounting_question(question)
     intent = objective(question)
     words = set(re.findall(r"[a-z]+[0-9]*|[0-9]+", question.casefold()))
     supported_periods = {"unspecified", "Q1 FY25", "Q2 FY25", "Q1", "Q2"}
@@ -304,8 +367,15 @@ def fixture_supported(question):
     # each missing input. An unknown standalone question remains outside the demo.
     if coverage and any(coverage) and (not all(coverage) or intent.checks):
         return intent.bindings_complete and intent.trend != "year_over_year"
+    if "historical_consensus" in intent.checks and not intent.periods and (
+        "beat" in question.casefold() or "超预期" in question
+    ):
+        # The fixture can investigate the assertion and record the missing
+        # baseline. It can never certify a beat with an unsupported period.
+        return True
     return bool(
-        (words <= _FIXTURE_WORDS or intent.checks == ("price_context",))
+        (words <= _FIXTURE_WORDS or intent.checks == ("price_context",)
+         and _scope_supported(question, {"ticker": "NVDA", "company_name": "NVIDIA Corporation"}))
         and intent.bindings_complete
         and (intent.metrics or intent.checks or "results" in words)
         and all(coverage)
@@ -321,6 +391,8 @@ def fixture_supported(question):
 def period_matches(fact, period):
     if not period or period == "unspecified":
         return True
+    if period.startswith("before "):
+        return fact["period_end"] < period.removeprefix("before ")
     label = fact["period_label"].upper()
     if re.fullmatch(r"Q[1-4]", period):
         return label.startswith(period + " ")
@@ -360,7 +432,9 @@ def _scope_supported(question, listing):
     An unrecognized business metric, issuer, or time qualifier leaves the
     question open. Each displayed value still comes from a typed observation.
     """
-    q = question.casefold().replace("’", "'")
+    q = _accounting_question(question).casefold().replace("’", "'")
+    if re.search(r"[\u3400-\u9fff]", q):
+        return False
     for entity in (listing.get("ticker"), listing.get("company_name")):
         if entity:
             q = re.sub(r"\b" + re.escape(entity.casefold()) + r"(?:'s)?\b", " ", q)
@@ -380,12 +454,14 @@ def _scope_supported(question, listing):
         """amount according across calculate captured company current dated declare declared different difference
         basic diluted during each ended ending equity financials figures filed filings find figure had latest last most over
         paid pay payout per period periods prior provide recent record recorded retained sequentially standalone
-        stood stored successive trend versus vs within yoy qoq total values workspace""".split()
+        stood stored successive trend versus vs within yoy qoq total values workspace surprise
+        consensus pre release street estimate estimates""".split()
     )
     return set(re.findall(r"[a-z]+[0-9]*|[0-9]+", q)) <= common
 
 
 def _latest_saved(question):
+    question = _accounting_question(question)
     local = r"(?:saved|retained|recorded|stored|workspace)"
     scopes = []
     for clause in re.split(r"[,;?!]|\b(?:and|but|or|versus|vs)\b", question.casefold()):
@@ -425,6 +501,7 @@ def render(context, selection, calls):
     latest = latest or bool(intent.latest_requirements)
     listing = context["instrument"]
     passages, comparisons, gaps = {}, {}, {}
+    frozen = None
     final_gaps = None
     for name, output in calls:
         if "outstanding_gap_ids" in output:
@@ -432,6 +509,8 @@ def render(context, selection, calls):
         for item in output.get("outstanding_inputs", ()):
             gaps[item["gap_id"]] = (item["tool"], item)
         data = output["data"]
+        if name == "historical_consensus":
+            frozen = data.get("frozen_comparison")
         if name == "get_evidence" and output["status"] == "ok":
             passages[data["id"]] = data
         if name == "compare_financials" and output["status"] == "ok":
@@ -457,7 +536,7 @@ def render(context, selection, calls):
 
     # Source quotes are always full passages. A bare numeric cell cannot
     # carry financial meaning on its own; keep its structured fields attached.
-    facts, claims, assertions, summaries, changes = {}, [], [], [], []
+    facts, estimates, claims, assertions, summaries, changes = {}, {}, [], [], [], []
     for pid in ids:
         passage = passages[pid]
         fact = passage.get("financial")
@@ -465,7 +544,13 @@ def render(context, selection, calls):
             raise ValueError("Financial assertion refers to another instrument")
         claims.append({"type": "issuer_statement", "text": passage["text"], "evidence_refs": [pid]})
         source = {"passage_id": pid, "document_id": passage["document_id"], "instrument_id": listing["id"]}
-        if fact:
+        if frozen and pid == frozen["baseline"] and fact:
+            if (fact["role"] != frozen["baseline_role"] or
+                    not evidence.supports_actual({**fact, "role": "actual"}, listing.get("cik"))):
+                raise ValueError("Invalid frozen expectation source")
+            assertions.append({"kind": "expectation", **source, **fact})
+            estimates[pid] = fact
+        elif fact:
             if not evidence.supports_actual(fact, listing.get("cik")):
                 raise ValueError(
                     "Financial observation has an unsupported issuer, role, value, period or unit basis"
@@ -476,10 +561,10 @@ def render(context, selection, calls):
             assertions.append({"kind": "source_statement", **source})
     if not set(intent.checks).issubset({name for name, _ in calls}):
         raise ValueError("Missing required price or expectation coverage receipt")
-    # This accounting method can record a market-data limitation. It has no
-    # validated event-window prices or dated Street estimates to assert.
     documented_limits = {name for gid, (name, _) in gaps.items() if gid in outstanding}
     for capability in intent.checks:
+        if capability == "historical_consensus" and frozen and frozen["baseline_role"] == "street_consensus":
+            continue
         if capability not in documented_limits:
             raise ValueError(f"{capability} needs scoped market evidence or a recorded limitation")
     required = intent.requirements
@@ -499,13 +584,19 @@ def render(context, selection, calls):
             raise ValueError(f"Record the missing {metric} input for {period}")
     answered_trends = set()
     supported_changes = []
+    used_frozen = False
+    margin_calculated = False
     for rid in receipt_ids:
         result = comparisons[rid]
         input_ids = result["input_ids"]
-        if len(input_ids) != 2 or not set(input_ids) <= facts.keys():
+        if len(input_ids) != 2 or input_ids[0] not in facts or input_ids[1] not in facts.keys() | estimates.keys():
             raise ValueError("A comparison requires both retrieved, cited financial observations")
-        current, baseline = (facts[pid] for pid in input_ids)
-        if evidence.compare(passages[input_ids[0]], passages[input_ids[1]], result["kind"]) != result:
+        current = facts[input_ids[0]]
+        baseline = passages[input_ids[1]]["financial"]
+        recomputed = evidence.compare(
+            passages[input_ids[0]], passages[input_ids[1]], result["kind"], method=result["method"]
+        )
+        if recomputed != result:
             raise ValueError("Calculation differs from its versioned financial inputs")
         assertions.append(
             {
@@ -517,7 +608,51 @@ def render(context, selection, calls):
                 "instrument_id": listing["id"],
             }
         )
+        if result["kind"] in ("net_margin", "margin_change"):
+            if result["kind"] != intent.operation or not all(
+                any(matches_requirement(f, intent, metric, period) for f in (current, baseline))
+                for metric, period in required
+            ):
+                raise ValueError("The selected margin calculation must answer the requested periods and metrics.")
+            if result["kind"] == "net_margin":
+                change = (f"{listing['ticker']} {current['basis']} net margin for {current['period_label']} was "
+                          f"{result['net_margin_percent']}% (net income {result['numerator']} / "
+                          f"revenue {result['denominator']}, both in {result['amount_unit']}).")
+            else:
+                change = (f"{listing['ticker']} {current['metric'].replace('_', ' ')} changed from "
+                          f"{result['baseline_percent']}% in {baseline['period_label']} to {result['current_percent']}% "
+                          f"in {current['period_label']}, a change of {result['change_percentage_points']} percentage "
+                          f"points ({result['change_basis_points']} basis points).")
+            changes.append(change)
+            supported_changes.append(change)
+            answered_trends.update((current["metric"], baseline["metric"]))
+            margin_calculated = True
+            continue
         percent = f" ({result['percent_change']}%)" if result["percent_change"] is not None else ""
+        if result["kind"] == "actual_vs_expectation":
+            if not frozen or input_ids != [frozen["actual"], frozen["baseline"]]:
+                raise ValueError("The expectation comparison must use the matched pre-release sources")
+            used_frozen = True
+            assertions[-1]["event_version_id"] = frozen["event_version"]
+            assertions[-1]["expectation_id"] = frozen["expectation_id"]
+            from .methods import issuer_range
+            band = issuer_range(result, passages[input_ids[1]])
+            role_label = frozen["baseline_role"].replace("_", " ") + (" midpoint" if band else "")
+            change = (f"{listing['ticker']} {current['period_label']} {current['metric'].replace('_', ' ')} "
+                      f"differed from frozen {role_label} by "
+                      f"{result['difference']} {result['unit']}{percent}.")
+            if band:
+                assertions[-1]["issuer_range"] = band
+                change += " " + band["description"]
+            if frozen.get("preliminary_ref"):
+                ref = frozen["preliminary_ref"]
+                if ref not in ids:
+                    raise ValueError("Read and cite the linked preliminary disclosure before interpreting the final release")
+                prior = passages[ref]
+                change += f" An earlier preliminary disclosure ({prior['published_at']}) already reported “{prior['text']}”."
+            summaries.append(change)
+            changes.append(change)
+            continue
         changes.append(
             f"{listing['ticker']} {current['basis']} {current['metric']} changed from "
             f"{baseline['value']} {baseline['unit']} in {baseline['period_label']} "
@@ -534,6 +669,22 @@ def render(context, selection, calls):
         ):
             answered_trends.add(current["metric"])
             supported_changes.append(changes[-1])
+    if frozen and not used_frozen:
+        raise ValueError("Read and calculate the eligible frozen expectation comparison")
+    if intent.operation and not margin_calculated:
+        missing_baseline = any(
+            name == "record_gap" and fields.get("metric") == fact["metric"]
+            and fields.get("period") == "before " + fact["period_start"]
+            for gid, (name, fields) in gaps.items() if gid in gap_ids for fact in facts.values()
+        )
+        failures = [
+            out["data"]["message"] for name, out in calls if name == "compare_financials"
+            and out.get("gap_id") in gap_ids and out["data"].get("operation") == intent.operation
+            and set(out["data"]["input_ids"]) <= facts.keys()
+        ]
+        if not gap_ids or not (missing or failures or (intent.operation == "margin_change" and missing_baseline)):
+            raise ValueError("The requested margin requires a compatible calculation or its scoped missing-input gap.")
+        summaries.extend(failures)
     prior_comparison = bool(supported_changes)
     if selection["status"] == "complete":
         if not intent.bindings_complete or not _scope_supported(context["question"], listing):
@@ -606,9 +757,9 @@ def render(context, selection, calls):
             "Specify whether the dividend question concerns a total cash amount or an amount per share."
         )
     notes = []
-    financial_docs = {passages[p]["document_id"] for p in facts}
+    financial_docs = {passages[p]["document_id"] for p in facts.keys() | estimates.keys()}
     qualifications = [
-        passages[p] for p in ids if p not in facts and passages[p]["document_id"] in financial_docs
+        passages[p] for p in ids if not passages[p].get("financial") and passages[p]["document_id"] in financial_docs
     ]
     for passage in qualifications:
         summaries.append(f"The source qualification or accompanying note reads “{passage['text']}”")
@@ -635,8 +786,12 @@ def render(context, selection, calls):
         if name == "price_context":
             summaries.append("The share-price move and its observation interval remain unverified.")
         if name == "historical_consensus":
-            summaries.append("A pre-release Street comparison is unavailable.")
-    if gap_ids and set(intent.checks) == {"price_context", "historical_consensus"}:
+            if frozen and frozen["baseline_role"] == "street_consensus":
+                summaries.append("A historical-consensus gap for an earlier question on this case remains open.")
+            else:
+                summaries.append("A pre-release Street comparison is unavailable.")
+    if (gap_ids and set(intent.checks) == {"price_context", "historical_consensus"}
+            and re.search(r"\b(?:buy|buying|sell|selling|purchase|invest in)\b|买入|卖出", context["question"], re.I)):
         summaries.append("The data are insufficient for the purchase or sale decision.")
     notes.append(
         "Reported financial observations alone cannot establish the cause of a market move."
@@ -648,6 +803,15 @@ def render(context, selection, calls):
         if gap_ids
         else "Check the next comparable disclosure for revisions or qualifications."
     ]
+    interpretation = context.get("guidance", {})
+    if interpretation.get("premises"):
+        for premise in interpretation["premises"]:
+            summaries.append(premise["qualification"])
+        next_steps = list(dict.fromkeys([*interpretation["next_checks"], *next_steps]))
+    if interpretation.get("task_mode") == "lookup" and selection["status"] == "complete":
+        # Source qualifications are still included in the conclusion and
+        # checked on submission. Arithmetic needs no investment thesis.
+        notes, next_steps = [], []
     body = {
         "status": selection["status"],
         "conclusion": " ".join(summaries),
@@ -677,6 +841,12 @@ def validate_assessment(db, run, body, receipts):
     selection = {k: body[k] for k in ("status", "gaps", "calculations")}
     selection["passage_ids"] = [ref for claim in body["claims"] for ref in claim["evidence_refs"]]
     expected, assertions = render(context, selection, calls)
+    coverage = next((out["data"] for name, out in reversed(calls) if name == "historical_consensus"), {})
+    if coverage.get("frozen_comparison"):
+        from . import methods
+
+        if methods.frozen_comparison(db, context) != coverage["frozen_comparison"]:
+            raise ValueError("Frozen expectation or event edition changed before submission")
     if context.get("method") == price_research.METHOD:
         frozen = next(output["data"] for name, output in reversed(calls) if name == "price_context")
         if price_research.window(db, context) != frozen:
@@ -721,7 +891,7 @@ def validate_assessment(db, run, body, receipts):
                 raise ValueError("Read the latest eligible saved reporting period before submission")
     doc_notes = {}
     for item in assertions:
-        if item["kind"] != "observation":
+        if item["kind"] not in ("observation", "expectation"):
             continue
         doc = item["document_id"]
         if doc not in doc_notes:

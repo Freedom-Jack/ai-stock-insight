@@ -1,0 +1,21 @@
+{% macro icon(name) -%}
+{% set shapes={
+'brand':'M3 17 9 9l4 5 8-11 M3 21h18',
+'monitor':'M2 13h4l3-8 5 15 3-9 2 2h3',
+'research':'M4 3h6c2 0 2 1 2 2 0-1 1-2 3-2h5v15h-5c-2 0-3 1-3 2 0-1-1-2-3-2H4z M12 5v15',
+'following':'M5 4h14v17l-7-5-7 5z',
+'portfolio':'M3 7h18v13H3z M8 7V4h8v3 M3 12c6 3 12 3 18 0',
+'plus':'M12 5v14 M5 12h14',
+'settings':'M3 6h6m5 0h7 M3 12h11m5 0h2 M3 18h3m5 0h10 M9 4v4m5 2v4m-8 2v4',
+'arrow':'M5 12h14m-6-6 6 6-6 6',
+'link':'M8 5H4v15h15v-5 M11 4h9v9 M20 4 9 15',
+'calendar':'M3 6h18v15H3z M7 3v6m10-6v6 M3 11h18',
+'coverage':'M3 20V9m6 11V4m6 16v-7m6 7V6',
+'source':'M5 3h10l4 4v14H5z M14 3v6h5 M8 13h8m-8 4h6',
+'clock':'M12 2a10 10 0 1 0 .1 0 M12 6v6l4 2',
+'track':'M4 4h16v17l-8-5-8 5z',
+'chevron':'m9 5 7 7-7 7',
+'list':'M8 6h13M8 12h13M8 18h13 M3 6h1m-1 6h1m-1 6h1'
+} %}
+<svg class="wi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ shapes[name] }}"/></svg>
+{%- endmacro %}

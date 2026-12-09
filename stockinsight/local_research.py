@@ -42,7 +42,7 @@ def _comparison_pair(candidates, intent, metric, periods):
             if fallback is None:
                 fallback = (current, baseline)
             try:
-                evidence.compare(current, baseline, "period_trend")
+                evidence.compare_current(current, baseline, intent.operation or "period_trend")
             except ValueError:
                 continue
             return current, baseline
@@ -79,8 +79,15 @@ def _choose_observations(rows, intent, cik):
                 current, baseline = pair
                 selected.update({current["id"]: current, baseline["id"]: baseline})
                 pairs.append((current["id"], baseline["id"]))
+            elif intent.operation == "margin_change" and candidates:
+                latest = max(p["financial"]["period_start"] for p in candidates.values())
+                missing.append((metric, "before " + latest))
     if not intent.metrics and intent.checks and facts:
         selected[facts[0]["id"]] = facts[0]
+    if intent.operation == "net_margin":
+        amounts = {p["financial"]["metric"]: p["id"] for p in selected.values()}
+        if "net_income" in amounts and "revenue" in amounts:
+            pairs.append((amounts["net_income"], amounts["revenue"]))
     return selected, pairs, missing
 
 
@@ -128,9 +135,10 @@ def execute(context, call, *, on_device=False, runtime=None):
             "This method supports reported financial observations and "
             "market-context checks. Try a dated revenue question or save this as a research plan.",
         )
+    market_checks = {}
     if plan == "market_context":
         for name in intent.checks:
-            check(name)
+            market_checks[name] = check(name)
 
     # A named issuer release covers only two historic quarters. A recent SEC
     # request must never be answered by calling that old release current.
@@ -155,11 +163,12 @@ def execute(context, call, *, on_device=False, runtime=None):
         or not intent.periods and not providers.sec_contact()
     ):
         provider = "msft_release"
-    if plan == "issuer_disclosure":
+    can_capture = "capabilities" not in context or any(t["id"] == "capture_public" for t in context["capabilities"])
+    if can_capture and plan == "issuer_disclosure":
         check("capture_public", {"provider": provider})
     search = check("search_evidence")
     rows = list(search["data"]["passages"])
-    if plan != "issuer_disclosure" and (
+    if can_capture and plan != "issuer_disclosure" and (
         not rows or _choose_observations(rows, intent, listing.get("cik"))[2]
     ):
         check("capture_public", {"provider": provider})
@@ -173,12 +182,20 @@ def execute(context, call, *, on_device=False, runtime=None):
         search = check("next_evidence_page", {"cursor": search["data"]["next_cursor"]})
         rows.extend(search["data"]["passages"])
     selected, pairs, missing = _choose_observations(rows, intent, listing.get("cik"))
+    if plan != "market_context":
+        for name in intent.checks:
+            market_checks[name] = check(name)
+    coverage = market_checks.get("historical_consensus", {})
+    frozen = coverage.get("data", {}).get("frozen_comparison")
     documents = {p["document_id"] for p in selected.values()}
     for p in rows:
         if p["document_id"] in documents and not p.get("financial"):
             selected[p["id"]] = p
     for ref in context.get("source_updates",{}):
         selected.setdefault(ref,None)
+    if frozen:
+        for ref in coverage["evidence_ids"]:
+            selected.setdefault(ref, None)
     for ref in selected:
         check("get_evidence", {"id": ref})
     for metric, period in missing:
@@ -194,13 +211,16 @@ def execute(context, call, *, on_device=False, runtime=None):
     for current, baseline in pairs:
         outcome = check(
             "compare_financials",
-            {"current": current, "baseline": baseline, "kind": "period_trend"},
+            {"current": current, "baseline": baseline, "kind": intent.operation or "period_trend"},
         )
         if outcome["status"] == "ok":
             calculations.append(outcome["receipt_id"])
-    if plan != "market_context":
-        for name in intent.checks:
-            check(name)
+    if frozen:
+        outcome = check("compare_financials", {
+            "current": frozen["actual"], "baseline": frozen["baseline"], "kind": "actual_vs_expectation",
+        })
+        if outcome["status"] == "ok":
+            calculations.append(outcome["receipt_id"])
     outstanding = calls[-1][1]["outstanding_gap_ids"]
     status = ("partial" if outstanding else "complete") if selected else "blocked"
     body, _ = assessment.render(

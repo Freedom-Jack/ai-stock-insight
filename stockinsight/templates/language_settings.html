@@ -1,0 +1,13 @@
+<h1>{{ tr('Language settings') }}</h1>
+<section class="box">
+  <form method="post" action="/settings/language">
+    {{ token() }}
+    <label for="interface-language">{{ tr('Display language') }}</label>
+    <select id="interface-language" name="language">
+      {% for code, name in languages.items() %}
+      <option value="{{ code }}" lang="{{ code }}"{% if code == locale %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit">{{ tr('Save language') }}</button>
+  </form>
+</section>

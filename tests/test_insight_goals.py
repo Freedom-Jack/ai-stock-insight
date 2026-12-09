@@ -150,6 +150,25 @@ class StandingGoalTests(unittest.TestCase):
         )
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_budget_resets_at_eastern_midnight_and_rechecks_old_utc_deferrals(self):
+        self.save(objective="Prepare for earnings disclosures", daily_limit=1)
+        plan = goals.active(self.db)[0]
+        original = events.append_event(self.db, self.item["id"], kind="earnings_release", state="tentative",
+                                       precision="day", scheduled_start="2026-11-23", source_ref=self.ref)
+        for _ in range(3):
+            proactive.tick(self.db, at="2026-11-21T01:38:00Z")
+        self.assertFalse(proactive.budget_available(self.db, plan["goal_id"], 1, "2026-11-21T04:59:59Z"))
+        self.assertTrue(proactive.budget_available(self.db, plan["goal_id"], 1, "2026-11-21T05:00:00Z"))
+        revised = events.append_event(self.db, self.item["id"], kind="earnings_release", state="tentative",
+                                      precision="day", scheduled_start="2026-11-24", source_ref=self.ref,
+                                      supersedes=original["id"])
+        self.assertIsNone(proactive.tick(self.db, at="2026-11-21T04:59:00Z"))
+        self.assertEqual(self.db.execute("SELECT ready_at FROM goal_dispatch WHERE detail='Daily research budget reached'").fetchone()[0],
+                         "2026-11-21T05:00:00.000000Z")
+        self.db.execute("UPDATE goal_dispatch SET ready_at='2026-11-22T00:00:00.000000Z' WHERE detail='Daily research budget reached'")
+        work = proactive.tick(self.db, at="2026-11-21T05:01:00Z")
+        self.assertEqual(goals.report(self.db, work)["event_version_id"], revised["id"])
+
     def test_calendar_followthrough_requires_a_published_outcome(self):
         self.save(objective="Prepare earnings reports every Friday at 20:00")
         events.append_event(

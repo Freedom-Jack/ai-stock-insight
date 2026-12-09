@@ -4,7 +4,7 @@ import json
 import re
 from datetime import datetime
 
-from . import exposure, goal_schedule, monitor, universe
+from . import exposure, goal_schedule, market_statements, monitor, sources_calendar, universe
 from .db import instant, is_fixture, now, uid, write
 
 SCHEMA = """
@@ -66,12 +66,14 @@ CREATE INDEX goal_delivery_group ON goal_report_delivery(group_key);
 
 
 def listings(db, scope):
-    items = universe.universe(db)["instruments"]
+    items = universe.active_instruments(db)
     if scope == "watchlist":
         return items
     kind, _, key = scope.partition(":")
     if kind == "listing":
         return [i for i in items if i["id"] == key]
+    if kind == "source":
+        return [i for i in items if key in i["source_ids"]]
     if kind == "theme":
         # Include only explicit accepted listing links or watched listings of accepted companies.
         linked = db.execute(
@@ -84,12 +86,22 @@ def listings(db, scope):
     return []
 
 
+def research_subjects(db, scope):
+    """Include the market in research without ever adding it to a watchlist."""
+    subjects = listings(db, scope)
+    if (subjects or scope == "watchlist") and db.execute(
+            "SELECT 1 FROM instruments WHERE id=?", (universe.MARKET_SUBJECT,)).fetchone():
+        subjects.append(universe.instrument(db, universe.MARKET_SUBJECT))
+    return subjects
+
+
 def save(db, data, *, at=None):
     stamp = instant(at or now())
     objective = data.get("objective", "").strip()
     scope = data.get("scope", "watchlist")
     key = data.get("key", "")
-    if not 5 <= len(objective) <= 1500 or not re.fullmatch(r"[\w-]{1,128}", key):
+    compact = re.fullmatch(r"[\u3400-\u9fff]{2,4}", objective) and len(set(objective)) > 1
+    if (not compact and not 5 <= len(objective) <= 1500) or not re.fullmatch(r"[\w-]{1,128}", key):
         raise ValueError("Enter a standing objective and use a fresh form")
     if scope != "watchlist" and not listings(db, scope):
         raise ValueError("Choose an active listing or a theme with active listings")
@@ -201,8 +213,6 @@ def action(db, command, data):
 
 
 def routes(db, listing):
-    from . import sources_calendar
-
     if is_fixture(db):
         return {"issuer": 1440}
     return sources_calendar.recommended(listing)
@@ -211,6 +221,9 @@ def routes(db, listing):
 def _requirements(db, plan):
     subjects = listings(db, plan["scope"])
     requirements = {i["id"]: (i, routes(db, i)) for i in subjects}
+    if not is_fixture(db) and market_statements.requested(plan["objective"]):
+        context = {"id": universe.MARKET_SUBJECT, "ticker": None, "raw_label": "Market-wide events"}
+        requirements[context["id"]] = (context, dict.fromkeys(market_statements.ROUTES, market_statements.INTERVAL_MINUTES))
     for item in subjects:
         for linked, provider in exposure.monitor_targets(db, item):
             requirements.setdefault(linked["id"], (linked, {}))[1][provider] = routes(db, linked)[provider]
@@ -218,16 +231,28 @@ def _requirements(db, plan):
 
 
 def desired_sources(db, plans):
-    return {
+    desired = {
         (item["id"], provider): interval
         for plan in plans
         for item, routes_for_item in _requirements(db, plan)
         for provider, interval in routes_for_item.items()
     }
+    if not is_fixture(db):
+        for provider in market_statements.ROUTES:
+            desired[universe.MARKET_SUBJECT, provider] = market_statements.INTERVAL_MINUTES
+    return desired
 
 
 def reconcile_sources(db, plans, stamp):
+    """Share one automatic schedule per listing and source across membership and active goals."""
     desired = desired_sources(db, plans)
+    fixture = is_fixture(db)
+    if not fixture:
+        universe.ensure_market_subject(db)
+    for item in universe.active_instruments(db):
+        for provider, interval in sources_calendar.recommended(item, fixture=fixture).items():
+            key = (item["id"], provider)
+            desired[key] = min(desired.get(key, interval), interval)
     current = {
         (r["instrument_id"], r["provider"]): r
         for r in db.execute(
@@ -237,7 +262,7 @@ def reconcile_sources(db, plans, stamp):
     }
     for key, interval in desired.items():
         old = current.get(key)
-        if old is None or (old["managed"] and not old["enabled"]):
+        if old is None or (old["managed"] and (not old["enabled"] or old["interval_minutes"] != interval)):
             _configure(db, key, interval, True, stamp, old)
     for key, old in current.items():
         if old["managed"] and old["enabled"] and key not in desired:
@@ -274,6 +299,7 @@ def coverage(db, plan, start, stamp):
                                 "receipt": receipt if in_window else None})
         if (
             not is_fixture(db)
+            and item["id"] != universe.MARKET_SUBJECT
             and "sec_filing" not in required
             and re.search(r"\b(?:filings?|8-k|10-[kq]|sec)\b", plan["objective"], re.I)
         ):

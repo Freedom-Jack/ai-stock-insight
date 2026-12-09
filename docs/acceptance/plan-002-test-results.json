@@ -1,0 +1,615 @@
+{
+  "first_release": {
+    "pause": {
+      "checked": [
+        "2026-12-01T06:02:27.564076Z",
+        "2026-12-01T06:02:39.599764Z",
+        "2026-12-01T06:02:49.615950Z"
+      ],
+      "all_page_orders": [
+        [
+          "ADI",
+          "QCOM"
+        ],
+        [
+          "ADI",
+          "QCOM",
+          "ON"
+        ]
+      ]
+    },
+    "base": {
+      "accept": 1,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 3,
+      "members": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "while_open": {
+      "accept": 2,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 4,
+      "members": [
+        "ADI",
+        "QCOM"
+      ]
+    },
+    "frozen_while_open": {
+      "denominator": 2,
+      "labels": [
+        "ADI",
+        "QCOM"
+      ]
+    },
+    "restarted_while_open": {
+      "checked": [
+        "2026-12-01T06:02:51.688272Z"
+      ],
+      "all_page_orders": [
+        [
+          "ADI",
+          "QCOM"
+        ]
+      ]
+    },
+    "after_restart": {
+      "accept": 2,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 4,
+      "members": [
+        "ADI",
+        "QCOM"
+      ]
+    },
+    "unchanged_close_poll": {
+      "checked": [
+        "2026-12-01T06:03:01.709228Z"
+      ],
+      "all_page_orders": [
+        [
+          "ADI",
+          "QCOM"
+        ],
+        [
+          "ADI",
+          "QCOM",
+          "ON"
+        ]
+      ]
+    },
+    "after_identical_close": {
+      "accept": 3,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 4,
+      "members": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "same_writer": [
+      {
+        "action": "opened",
+        "monotonic": 58353.2991059,
+        "pid": 3936
+      },
+      {
+        "action": "flushed_incomplete",
+        "monotonic": 58353.302957,
+        "pid": 3936
+      },
+      {
+        "action": "closed",
+        "monotonic": 58378.6372802,
+        "pid": 3936
+      }
+    ],
+    "true_add_during": {
+      "checked": [
+        "2026-12-01T06:03:14.135136Z"
+      ],
+      "all_page_orders": [
+        [
+          "ADI",
+          "QCOM"
+        ],
+        [
+          "ADI",
+          "QCOM",
+          "ON"
+        ]
+      ]
+    },
+    "true_add": {
+      "seconds": 11.783,
+      "page_orders": [
+        [
+          "ADI",
+          "QCOM"
+        ],
+        [
+          "ADI",
+          "QCOM",
+          "ON",
+          "MCHP"
+        ]
+      ]
+    },
+    "after_add": {
+      "accept": 5,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 6,
+      "members": [
+        "ADI",
+        "QCOM",
+        "ON",
+        "MCHP"
+      ]
+    },
+    "after_add_freeze": {
+      "denominator": 4,
+      "labels": [
+        "ADI",
+        "QCOM",
+        "ON",
+        "MCHP"
+      ]
+    },
+    "after_add_old_replay": {
+      "denominator": 2,
+      "labels": [
+        "ADI",
+        "QCOM"
+      ]
+    },
+    "add_writer": [
+      {
+        "action": "opened",
+        "monotonic": 58390.1842802,
+        "pid": 30580
+      },
+      {
+        "action": "flushed_incomplete",
+        "monotonic": 58390.1884281,
+        "pid": 30580
+      },
+      {
+        "action": "closed",
+        "monotonic": 58402.4077827,
+        "pid": 30580
+      }
+    ],
+    "replace_with_reader": {
+      "seconds": 2.171,
+      "page_orders": [
+        [
+          "ADI",
+          "QCOM",
+          "ON",
+          "MCHP"
+        ],
+        [
+          "MCHP",
+          "ADI",
+          "ON"
+        ]
+      ]
+    },
+    "reader_still_open": true,
+    "after_real_remove": {
+      "accept": 6,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 8,
+      "members": [
+        "MCHP",
+        "ADI",
+        "ON"
+      ]
+    },
+    "latest_freeze": {
+      "denominator": 3,
+      "labels": [
+        "MCHP",
+        "ADI",
+        "ON"
+      ]
+    },
+    "old_cutoff_final": {
+      "denominator": 2,
+      "labels": [
+        "ADI",
+        "QCOM"
+      ]
+    },
+    "replace_writer": [
+      {
+        "action": "replaced",
+        "monotonic": 58414.5165978,
+        "pid": 30068
+      },
+      {
+        "action": "readonly_open",
+        "monotonic": 58414.5242905,
+        "pid": 30068
+      },
+      {
+        "action": "readonly_closed",
+        "monotonic": 58416.7536157,
+        "pid": 30068
+      }
+    ],
+    "bind_http": 200,
+    "first_bind_polls": {
+      "checked": [
+        "2026-12-01T06:03:43.389677Z"
+      ],
+      "all_page_orders": [
+        [
+          "ON",
+          "ADI"
+        ]
+      ]
+    },
+    "initially_open": {
+      "accept": 1,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 2,
+      "members": [
+        "ON",
+        "ADI"
+      ]
+    },
+    "first_close": {
+      "seconds": 11.796,
+      "page_orders": [
+        [
+          "ON",
+          "ADI"
+        ],
+        [
+          "ON",
+          "ADI",
+          "QCOM"
+        ]
+      ]
+    },
+    "initially_closed": {
+      "accept": 2,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 3,
+      "members": [
+        "ON",
+        "ADI",
+        "QCOM"
+      ]
+    },
+    "baseline_history": 1,
+    "first_writer": [
+      {
+        "action": "opened",
+        "monotonic": 58417.0567937,
+        "pid": 16356
+      },
+      {
+        "action": "flushed_incomplete",
+        "monotonic": 58417.0594927,
+        "pid": 16356
+      },
+      {
+        "action": "closed",
+        "monotonic": 58429.656888,
+        "pid": 16356
+      }
+    ]
+  },
+  "repair": {
+    "pause": {
+      "checked": [
+        "2026-12-01T06:05:23.777711Z",
+        "2026-12-01T06:05:35.792776Z"
+      ],
+      "all_page_orders": [
+        [
+          "ADI",
+          "QCOM",
+          "ON"
+        ]
+      ]
+    },
+    "base": {
+      "accept": 1,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 3,
+      "members": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "while_open": {
+      "accept": 1,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 3,
+      "members": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "frozen_while_open": {
+      "denominator": 3,
+      "labels": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "restarted_while_open": {
+      "checked": [
+        "2026-12-01T06:05:49.867859Z"
+      ],
+      "all_page_orders": [
+        [
+          "ADI",
+          "QCOM",
+          "ON"
+        ]
+      ]
+    },
+    "after_restart": {
+      "accept": 1,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 3,
+      "members": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "unchanged_close_poll": {
+      "checked": [
+        "2026-12-01T06:06:01.885183Z"
+      ],
+      "all_page_orders": [
+        [
+          "ADI",
+          "QCOM",
+          "ON"
+        ]
+      ]
+    },
+    "after_identical_close": {
+      "accept": 1,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 3,
+      "members": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "same_writer": [
+      {
+        "action": "opened",
+        "monotonic": 58529.5571379,
+        "pid": 32704
+      },
+      {
+        "action": "flushed_incomplete",
+        "monotonic": 58529.5595065,
+        "pid": 32704
+      },
+      {
+        "action": "closed",
+        "monotonic": 58558.0844025,
+        "pid": 32704
+      }
+    ],
+    "true_add_during": {
+      "checked": [
+        "2026-12-01T06:06:14.381598Z"
+      ],
+      "all_page_orders": [
+        [
+          "ADI",
+          "QCOM",
+          "ON"
+        ]
+      ]
+    },
+    "true_add": {
+      "seconds": 11.77,
+      "page_orders": [
+        [
+          "ADI",
+          "QCOM",
+          "ON"
+        ],
+        [
+          "ADI",
+          "QCOM",
+          "ON",
+          "MCHP"
+        ]
+      ]
+    },
+    "after_add": {
+      "accept": 2,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 3,
+      "members": [
+        "ADI",
+        "QCOM",
+        "ON",
+        "MCHP"
+      ]
+    },
+    "after_add_freeze": {
+      "denominator": 4,
+      "labels": [
+        "ADI",
+        "QCOM",
+        "ON",
+        "MCHP"
+      ]
+    },
+    "after_add_old_replay": {
+      "denominator": 3,
+      "labels": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "add_writer": [
+      {
+        "action": "opened",
+        "monotonic": 58570.439233,
+        "pid": 10648
+      },
+      {
+        "action": "flushed_incomplete",
+        "monotonic": 58570.4416125,
+        "pid": 10648
+      },
+      {
+        "action": "closed",
+        "monotonic": 58582.5069998,
+        "pid": 10648
+      }
+    ],
+    "replace_with_reader": {
+      "seconds": 2.135,
+      "page_orders": [
+        [
+          "ADI",
+          "QCOM",
+          "ON",
+          "MCHP"
+        ],
+        [
+          "MCHP",
+          "ADI",
+          "ON"
+        ]
+      ]
+    },
+    "reader_still_open": true,
+    "after_real_remove": {
+      "accept": 3,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 4,
+      "members": [
+        "MCHP",
+        "ADI",
+        "ON"
+      ]
+    },
+    "latest_freeze": {
+      "denominator": 3,
+      "labels": [
+        "MCHP",
+        "ADI",
+        "ON"
+      ]
+    },
+    "old_cutoff_final": {
+      "denominator": 3,
+      "labels": [
+        "ADI",
+        "QCOM",
+        "ON"
+      ]
+    },
+    "replace_writer": [
+      {
+        "action": "replaced",
+        "monotonic": 58594.5886337,
+        "pid": 32712
+      },
+      {
+        "action": "readonly_open",
+        "monotonic": 58594.5896306,
+        "pid": 32712
+      },
+      {
+        "action": "readonly_closed",
+        "monotonic": 58596.7832074,
+        "pid": 32712
+      }
+    ],
+    "bind_http": 200,
+    "first_bind_polls": {
+      "checked": [
+        "2026-12-01T06:06:41.343791Z"
+      ],
+      "all_page_orders": [
+        []
+      ]
+    },
+    "initially_open": {
+      "accept": 0,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 0,
+      "members": []
+    },
+    "first_close": {
+      "seconds": 11.704,
+      "page_orders": [
+        [],
+        [
+          "ON",
+          "ADI",
+          "QCOM"
+        ]
+      ]
+    },
+    "initially_closed": {
+      "accept": 1,
+      "tasks": 0,
+      "goal_dispatch": 0,
+      "schedules": 0,
+      "members": [
+        "ON",
+        "ADI",
+        "QCOM"
+      ]
+    },
+    "baseline_history": 1,
+    "first_writer": [
+      {
+        "action": "opened",
+        "monotonic": 58597.0611722,
+        "pid": 27304
+      },
+      {
+        "action": "flushed_incomplete",
+        "monotonic": 58597.0660533,
+        "pid": 27304
+      },
+      {
+        "action": "closed",
+        "monotonic": 58609.5550346,
+        "pid": 27304
+      }
+    ]
+  }
+}

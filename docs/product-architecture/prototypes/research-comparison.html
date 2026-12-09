@@ -1,0 +1,111 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<section id="stock-insight-research-comparison" lang="zh-CN" aria-label="Stock Insight 候选公司研究设计样例">
+  <style>
+    #stock-insight-research-comparison { color-scheme:light dark; --paper:light-dark(#fffefa,#191c1b); --ink:light-dark(#17251f,#edf2ec); --faint:light-dark(#526159,#b1c0b6); --line:light-dark(#d4ded5,#39473e); --accent:light-dark(#215940,#b3ddba); --wash:light-dark(#eaf2e9,#293c2d); font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:var(--ink); background:var(--paper); max-width:1024px; margin:0 auto; }
+    #stock-insight-research-comparison * { box-sizing:border-box }
+    #stock-insight-research-comparison h2, #stock-insight-research-comparison h3, #stock-insight-research-comparison p { margin:0 }
+    #stock-insight-research-comparison .body { padding:clamp(12px,3vw,28px); display:grid; gap:16px }
+    #stock-insight-research-comparison header { padding:9px clamp(12px,3vw,28px); border-bottom:1px solid var(--line); color:var(--faint); font-size:13px }
+    #stock-insight-research-comparison .top, #stock-insight-research-comparison .toolbar { display:flex; gap:10px 16px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+    #stock-insight-research-comparison h2 { font-size:clamp(22px,3vw,30px); font-weight:600; line-height:1.3 }
+    #stock-insight-research-comparison h3 { font-size:18px; font-weight:600 }
+    #stock-insight-research-comparison .fine { color:var(--faint); font-size:13px }
+    #stock-insight-research-comparison .controls { display:inline-flex; gap:6px; flex-wrap:wrap }
+    #stock-insight-research-comparison button { font:inherit; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); padding:6px 11px; }
+    #stock-insight-research-comparison button:hover { border-color:var(--accent) }
+    #stock-insight-research-comparison button:focus-visible, #stock-insight-research-comparison summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+    #stock-insight-research-comparison button[aria-pressed="true"] { background:var(--wash); color:var(--accent); border-color:var(--accent) }
+    #stock-insight-research-comparison table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+    #stock-insight-research-comparison td, #stock-insight-research-comparison th { text-align:right; padding:8px 5px; border-bottom:1px solid var(--line); }
+    #stock-insight-research-comparison th { font-size:13px; font-weight:500; color:var(--faint) }
+    #stock-insight-research-comparison td:first-child, #stock-insight-research-comparison th:first-child { text-align:left }
+    #stock-insight-research-comparison .focus { padding:14px 0 0; border-top:2px solid var(--accent); display:grid; gap:9px }
+    #stock-insight-research-comparison .focus dt { color:var(--faint); font-size:13px; margin:0 }
+    #stock-insight-research-comparison .focus dd { margin:1px 0 8px }
+    #stock-insight-research-comparison dl { margin:0 }
+    #stock-insight-research-comparison summary { color:var(--accent) }
+    #stock-insight-research-comparison .review { color:var(--accent); font-weight:600 }
+    #stock-insight-research-comparison .raw { padding-top:7px }
+    @media(max-width:480px) { #stock-insight-research-comparison .body{gap:13px} #stock-insight-research-comparison td,#stock-insight-research-comparison th{padding:8px 2px} #stock-insight-research-comparison .top,#stock-insight-research-comparison .toolbar{align-items:flex-start} }
+    @media(pointer:coarse) { #stock-insight-research-comparison button,#stock-insight-research-comparison summary{min-height:44px} }
+  </style>
+  <header>Stock Insight　／　选股研究</header>
+  <div class="body">
+    <div class="top"><div><h2>哪家公司的增长转成了利润？</h2><p class="fine">设备同业 · 3 家示意公司 · 虚构财报</p></div>
+      <div class="controls" aria-label="已揭示的资料"><button type="button" data-date="0" aria-pressed="true">9 月季报</button><button type="button" data-date="1" aria-pressed="false">12 月季报</button></div>
+    </div>
+    <div class="toolbar"><div class="controls" aria-label="比较依据"><button type="button" data-lens="growth" aria-pressed="true">按营收增长</button><button type="button" data-lens="margin" aria-pressed="false">按利润率改善</button></div><span class="fine" data-id="coverage"></span></div>
+    <table aria-label="按所选依据排序的候选公司"><thead><tr><th scope="col">公司</th><th scope="col">营收同比</th><th scope="col">营业利润率</th><th scope="col">同比变化</th></tr></thead><tbody data-id="roster"></tbody></table>
+    <section class="focus" aria-live="polite" aria-atomic="false"><h3 data-id="title"></h3>
+      <dl><dt>当前依据</dt><dd data-id="basis"></dd><dt>可能改变判断的证据</dt><dd data-id="counter"></dd></dl>
+      <details><summary>核对两期财报原数</summary><div class="raw" data-id="raw"></div></details>
+      <div class="toolbar"><button type="button" data-id="save">跟踪这条复看条件</button><span class="fine" data-id="condition"></span></div>
+      <p class="review" data-id="outcome" aria-live="polite"></p>
+    </section>
+  </div>
+  <script>
+  (() => {
+    const root=document.getElementById('stock-insight-research-comparison');
+    const field=k=>root.querySelector('[data-id="'+k+'"]');
+    const companies=[
+      {id:'n',name:'北岭设备',data:[[100,124,16,14.88],[108,130,17.28,20.8]],basis:['增长最快。营业利润率从 16% 降至 12%，收入增长尚未转成同比利润率改善。','营业利润率从上季 12% 回到 16%，与上年同期持平。'],counter:'售价与成本分项能帮助解释低利润订单的影响。',trigger:'下期营业利润率达到 15%',met:r=>r[3]!==null&&r[3]/r[1]>=.15},
+      {id:'c',name:'澄川仪器',data:[[100,112,12,17.92],[110,123.2,14.3,19.712]],basis:['营收增速居中，营业利润率从 12% 升至 16%，同比改善 4 个百分点。','营业利润率仍为 16%，同比改善 3 个百分点。'],counter:'拆开经营费用和一次性收益，才能判断利润率改善能否持续。',trigger:'下期营业利润率继续高于上年同期',met:r=>r[2]!==null&&r[3]!==null&&r[3]/r[1]>r[2]/r[0]},
+      {id:'y',name:'远浦工业',data:[[100,108,null,10.8],[105,115.5,10.5,12.705]],basis:['本期营业利润率为 10%。缺少上年同期营业利润，本轮无法比较改善幅度。','本期与上年同期营业利润均有原数，营业利润率从 10% 升到 11%。'],counter:'需两期可比原数才能判断利润率趋势。',trigger:'下一份财报有可比的两期营业利润',met:r=>r[2]!==null&&r[3]!==null}
+    ];
+    const validIds=companies.map(c=>c.id);
+    let state={date:0,lens:'growth',selected:'n',watches:{}};
+    const fmt=n=>Number(n.toFixed(2)).toLocaleString('zh-CN',{maximumFractionDigits:2});
+    const signed=n=>{const rounded=Number(n.toFixed(2))||0;return (rounded>0?'+':'')+fmt(rounded);};
+    const rawValue=n=>n===null?'缺数':n.toLocaleString('zh-CN',{maximumFractionDigits:6});
+    const profit=r=>r[3]===null?null:100*r[3]/r[1];
+    const delta=r=>r[2]===null||r[3]===null?null:profit(r)-100*r[2]/r[0];
+    const growth=r=>100*(r[1]/r[0]-1);
+    function applySaved(v) {
+      if(!v||typeof v!=='object') return;
+      if(v.date===0||v.date===1)state.date=v.date;
+      if(['growth','margin'].includes(v.lens))state.lens=v.lens;
+      if(validIds.includes(v.selected))state.selected=v.selected;
+      if(v.watches&&typeof v.watches==='object') {
+        state.watches=Object.fromEntries(Object.entries(v.watches).filter(([id,date])=>validIds.includes(id)&&(date===0||date===1)));
+      }
+    }
+    function render() {
+      root.querySelectorAll('[data-date]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.date===state.date)));
+      root.querySelectorAll('[data-lens]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.lens===state.lens)));
+      const metric=state.lens==='growth'?growth:delta;
+      const sorted=companies.map(c=>({c,score:metric(c.data[state.date])})).sort((a,b)=>(b.score??-Infinity)-(a.score??-Infinity));
+      field('coverage').textContent='按此依据可比 '+sorted.filter(x=>x.score!==null).length+' / '+companies.length;
+      field('roster').replaceChildren();
+      for(const {c} of sorted) {
+        const r=c.data[state.date],tr=document.createElement('tr'),nameCell=document.createElement('td'),b=document.createElement('button');
+        b.type='button';b.textContent=c.name;b.dataset.company=c.id;b.setAttribute('aria-pressed',String(c.id===state.selected));
+        nameCell.append(b);tr.append(nameCell);
+        for(const value of [signed(growth(r))+'%',profit(r)===null?'缺数':fmt(profit(r))+'%',delta(r)===null?'缺数':signed(delta(r))+' 个百分点']){
+          const td=document.createElement('td');td.textContent=value;tr.append(td);
+        }
+        field('roster').append(tr);
+      }
+      const c=companies.find(c=>c.id===state.selected),r=c.data[state.date],watch=state.watches[c.id];
+      field('title').textContent=c.name+' · 研究判断';field('basis').textContent=c.basis[state.date];field('counter').textContent=c.counter;
+      field('raw').textContent='单位为百万元。营收（上年同期 → 当期） '+rawValue(r[0])+' → '+rawValue(r[1])+'。营业利润 '+rawValue(r[2])+' → '+rawValue(r[3])+'。';
+      field('condition').textContent=c.trigger+'。';
+      const save=field('save');save.textContent=watch===undefined?'跟踪这条复看条件':'取消这条跟踪';save.setAttribute('aria-pressed',String(watch!==undefined));
+      field('outcome').textContent=watch===undefined?'':state.date<watch?'该时点尚未采用此条件。':state.date===watch?'已记录 · 等下一份披露。':c.met(r)?'已到复看条件 · 打开本期原数核对。':'条件仍未满足。';
+    }
+    function saveState(){if(window.openai?.setWidgetState)window.openai.setWidgetState({modelContent:{selectedCompany:state.selected,comparison:state.lens},privateContent:state}).catch(()=>{});}
+    applySaved(window.openai?.widgetState?.privateContent);render();
+    window.addEventListener('openai:set_globals',e=>{const v=e.detail?.globals?.widgetState?.privateContent;if(v){applySaved(v);render();}});
+    root.addEventListener('click',e=>{
+      const b=e.target.closest('button');if(!b||!root.contains(b))return;
+      if(b.dataset.company)state.selected=b.dataset.company;
+      else if(b.dataset.date!==undefined)state.date=+b.dataset.date;
+      else if(b.dataset.lens)state.lens=b.dataset.lens;
+      else if(b===field('save')){if(state.watches[state.selected]===undefined)state.watches[state.selected]=state.date;else delete state.watches[state.selected];}
+      else return;
+      render();saveState();
+      if(b.dataset.company)root.querySelector('[data-company="'+state.selected+'"]').focus({preventScroll:true});
+    });
+  })();
+  </script>
+</section>

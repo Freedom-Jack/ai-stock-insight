@@ -64,13 +64,13 @@ class OriginAuthenticationTest(unittest.TestCase):
                     page.goto(origin + "/")
                 else:
                     page.goto(origin.replace("://", f"://research:{password}@") + "/")
-                self.assertEqual(page.get_by_role("heading", name="Research desk").count(), 1)
+                self.assertEqual(page.get_by_role("heading", name="Monitor", exact=True).count(), 1)
             page.goto(f"http://127.0.0.1:{other}/")
             self.assertEqual(page.locator("body").inner_text(), "anonymous")
             for origin, _ in desks:
                 self.assertEqual(page.goto(origin + "/status").status, 200)
                 self.assertEqual(page.get_by_role("heading", name="Workspace status").count(), 1)
-                page.get_by_role("link", name="Companies & themes").click()
+                page.get_by_role("link", name="Following", exact=True).click()
                 page.get_by_label("One ticker per line").fill("NVDA")
                 page.get_by_label("This is the complete selected list").check()
                 page.get_by_role("button", name="Import snapshot").click()

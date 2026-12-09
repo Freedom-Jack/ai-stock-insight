@@ -536,7 +536,7 @@ class MethodsTests(unittest.TestCase):
                 },
             )
             self.assertEqual(status, 303)
-            fields = FormFields(read("/")[2]).values
+            fields = FormFields(read("/research/new")[2]).values
             status, case_url, _ = read(
                 "/actions/ask",
                 {

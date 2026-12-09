@@ -10,7 +10,7 @@ from html import unescape
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
 
-from . import bls_calendar, events
+from . import bls_calendar, events, market_statements
 from .db import instant, is_fixture, write
 
 SCHEMA = """
@@ -45,6 +45,7 @@ CMA_PATH = "/api/search.json?filter_organisations=competition-and-markets-author
 PACIFIC = "America/Los_Angeles"
 FED_TZ = "America/New_York"
 ROUTES = {
+    **market_statements.ROUTES,
     "msft_calendar": (MSFT_HOST, "/en-us/investor/annual-meeting", "Microsoft annual shareholder meeting"),
     "msft_calendar_faq": (MSFT_HOST, "/en-us/investor/faq", "Microsoft Investor Relations meeting FAQ"),
     "msft_release": (
@@ -57,17 +58,28 @@ ROUTES = {
     "cma_news": (CMA_HOST, CMA_PATH, "UK Competition and Markets Authority notices"),
 }
 CALENDARS = {"msft_calendar", "msft_calendar_faq", "fed_calendar", "bls_calendar"}
+PROJECTED_ROUTES = CALENDARS | {"cma_news"} | market_statements.ROUTES.keys()
 ROUTE_LABELS = {
     "issuer_news": "NVIDIA Newsroom press releases",
     "issuer": "NVIDIA historical issuer release",
     "sec": "SEC quarterly revenue",
     "sec_filing": "SEC filed 8-K passages",
+    "sec_index": "EDGAR recent 8-K, 10-Q, 10-K and amendments",
+    "sec_operating": "EDGAR consolidated quarterly operating income",
+    "cma_cases": "UK CMA merger cases naming this issuer",
+    "amd_ir": "AMD Investor Relations releases and acquisition archive",
     **{key: row[2] for key, row in ROUTES.items()},
 }
 
 
 def eligible(listing, route):
     cik = listing.get("cik")
+    if route in market_statements.ROUTES:
+        return True  # The listing anchors storage for a market-wide observation.
+    if route == "amd_ir":
+        return cik == "0000002488"
+    if route == "cma_cases":
+        return bool(cik and listing.get("company_name"))
     if route in ("issuer", "issuer_news"):
         return cik == NVIDIA
     if route in ("msft_calendar", "msft_calendar_faq", "msft_release"):
@@ -76,18 +88,22 @@ def eligible(listing, route):
         return cik in (MICROSOFT, NVIDIA)
     if route in ("fed_calendar", "bls_calendar"):
         return bool(
-            (cik or listing.get("resolution_status") == "identified_listing")
+            (cik or listing.get("resolution_status") in ("identified_listing", "issuer_unverified"))
             and listing.get("currency") == "USD"
             and listing.get("listing_exchange")
             in ("NASDAQ", "NYSE", "AMEX", "NYSEAMERICAN", "ARCA", "NYSEARCA", "BATS", "CBOE")
         )
-    return route in ("sec", "sec_filing") and bool(cik)
+    return route in ("sec", "sec_operating", "sec_filing", "sec_index") and bool(cik)
 
 
-def recommended(listing):
+def recommended(listing, *, fixture=False):
     from . import providers
 
+    if fixture:
+        return {"issuer": 1440} if eligible(listing, "issuer") else {}
     cadence = {
+        "amd_ir": 240,
+        "cma_cases": 240,
         "issuer_news": 240,
         "msft_calendar": 1440,
         "msft_release": 10080,
@@ -95,7 +111,9 @@ def recommended(listing):
         "cma_news": 1440,
     }
     if providers.sec_contact():
+        cadence["sec_index"] = 60
         cadence["sec"] = 1440
+        cadence["sec_operating"] = 1440
         cadence["sec_filing"] = 1440
     return {route: minutes for route, minutes in cadence.items() if eligible(listing, route)}
 
@@ -356,6 +374,8 @@ def _cma(raw, received, cik):
 
 
 def rows(provider, payload, received, *, cik=None):
+    if provider in market_statements.ROUTES:
+        return market_statements.rows(provider, payload, received)
     raw = payload.decode("utf-8-sig")
     if provider == "cma_news":
         return _cma(raw, received, cik)
@@ -370,7 +390,7 @@ def rows(provider, payload, received, *, cik=None):
     raise ValueError("Unknown registered source.")
 
 
-def observe(conn, listing_id, provider, doc_id, *, _commit_seq=None):
+def observe(conn, listing_id, provider, doc_id, *, _commit_seq=None, checked_at=None):
     from . import universe
 
     if _commit_seq is not None and not conn.in_transaction:
@@ -392,6 +412,10 @@ def observe(conn, listing_id, provider, doc_id, *, _commit_seq=None):
                 (listing_id, provider, subject),
             ).fetchone()
             if previous and previous["document_seq"] >= doc["commit_seq"]:
+                if (checked_at and provider in market_statements.ROUTES
+                        and previous["document_seq"] == doc["commit_seq"] and previous["event_id"]):
+                    # An upgraded desk can already have this edition without its observation notice.
+                    market_statements.notify_observation(conn, events.at_commit(conn, previous["event_id"]), checked_at)
                 continue
             if previous and provider == "bls_calendar":
                 old_meta = json.loads(
@@ -401,17 +425,19 @@ def observe(conn, listing_id, provider, doc_id, *, _commit_seq=None):
                 )
                 if old_meta["uid"] == meta["uid"] and old_meta["sequence"] > meta["sequence"]:
                     continue
-            signature = json.dumps(
-                [meta.get(k) for k in ("title", "state", "precision", "start", "end", "timezone", "reported")]
-            )
+            fields = ["title", "state", "precision", "start", "end", "timezone", "reported"]
+            if provider in market_statements.ROUTES:
+                fields.append("description")
+            signature = json.dumps([meta.get(k) for k in fields])
             primary = provider != "msft_calendar_faq"
             event_id = previous["event_id"] if previous else None
+            event = None
             if primary and (not previous or previous["signature"] != signature):
                 last = events.at_commit(conn, event_id) if event_id else None
                 event = events.append_event(
                     conn,
                     listing_id,
-                    kind=meta["kind"],
+                    kind=last["kind"] if last and provider in market_statements.ROUTES else meta["kind"],
                     state=meta["state"],
                     source_ref=item["id"],
                     precision=meta["precision"],
@@ -439,6 +465,8 @@ def observe(conn, listing_id, provider, doc_id, *, _commit_seq=None):
                     seq,
                 ),
             )
+            if event and provider in market_statements.ROUTES:
+                market_statements.notify_observation(conn, event, doc["received_at"])
 
 
 def coverage(conn):
@@ -452,12 +480,12 @@ def coverage(conn):
     groups = {}
     for row in reports:
         key = row["instrument_id"], row["subject"]
-        _, state, _, start, end, _, _ = json.loads(row["signature"])
+        _, state, _, start, end, _, reported, *_ = json.loads(row["signature"])
         groups.setdefault(key, []).append(
             {
                 **dict(row),
                 "display_state": state,
-                "display_date": " to ".join(s for s in (start, end) if s) or "Date unconfirmed",
+                "display_date": " to ".join(s for s in (start, end) if s) or reported or "Date unconfirmed",
             }
         )
     result = []
@@ -476,6 +504,11 @@ def coverage(conn):
 
 
 def author_group(source):
+    if source["origin"] in market_statements.ROUTES:
+        return market_statements.ROUTES[source["origin"]][2]
+    if source["origin"]=="cma_cases" and "locator" in source:
+        if json.loads(source["locator"]).get("authority")!="Competition and Markets Authority":
+            return None
     if source["origin"] in (
         "issuer",
         "issuer_news",
@@ -484,11 +517,15 @@ def author_group(source):
         "msft_calendar_faq",
         "sec",
         "sec_filing",
+        "sec_index",
+        "sec_operating",
+        "amd_ir",
     ):
         # EDGAR distributes an issuer's own filing. The distributor does not add an independent analyst.
         return "Issuer " + source["ticker"]
     return {
         "cma_news": "UK Competition and Markets Authority",
+        "cma_cases": "UK Competition and Markets Authority",
         "fed_calendar": "Federal Reserve",
         "bls_calendar": "US Bureau of Labor Statistics",
     }.get(source["origin"])
@@ -527,13 +564,14 @@ def compare_reports(conn, left, right, judgment, rationale):
         )
 
 
-def report_comparisons(conn):
+def report_comparisons(conn, instrument_id=None):
     sections = []
-    for comparison in conn.execute("SELECT * FROM source_comparisons ORDER BY commit_seq DESC LIMIT 40"):
+    for comparison in conn.execute("""SELECT * FROM source_comparisons WHERE ? IS NULL OR instrument_id=?
+                                   ORDER BY commit_seq DESC LIMIT 40""", (instrument_id,instrument_id)):
         sources = [
             dict(p)
             for p in conn.execute(
-                """SELECT p.id,p.text,d.origin,d.source_url,d.title,d.received_at,d.version_hash,i.ticker FROM evidence_passages p
+                """SELECT p.id,p.text,p.locator,d.origin,d.source_url,d.title,d.received_at,d.version_hash,i.ticker FROM evidence_passages p
                   JOIN documents d ON d.id=p.document_id JOIN instruments i ON i.id=d.instrument_id WHERE p.id IN (?,?) ORDER BY p.id""",
                 (comparison["left_ref"], comparison["right_ref"]),
             )

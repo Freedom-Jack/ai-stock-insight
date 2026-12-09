@@ -1,6 +1,7 @@
 """Operator-selected, named public sources and Fiscal.ai preflight operations."""
 
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 import hashlib
 from http.client import HTTPException, HTTPSConnection
@@ -15,6 +16,8 @@ import ssl
 import threading
 import time
 
+import certifi
+
 from .db import is_fixture, now, uid, write
 
 ISSUER_HOST = "nvidianews.nvidia.com"
@@ -24,6 +27,12 @@ MSFT_CDN_HOST = "cdn-dynmedia-1.microsoft.com"
 FISCAL_HOST = "api.fiscal.ai"
 SEC_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
 _DNS_SLOTS = threading.BoundedSemaphore(4)
+_PUBLIC_CACHE = OrderedDict()
+_CACHE_GUARD = threading.Lock()
+_FETCH_LOCKS = [threading.Lock() for _ in range(16)]
+_SEC_GATE = threading.Lock()
+_SEC_NEXT_START = 0.0
+_SEC_BACKOFF = None
 SCHEMA = """
 CREATE TABLE provider_attempts (
     id TEXT PRIMARY KEY, operation TEXT NOT NULL, instrument_id TEXT REFERENCES instruments(id),
@@ -53,7 +62,7 @@ def _fiscal_key():
 
 
 def capabilities(conn=None):
-    from . import sources_calendar
+    from . import market_statements, sources_calendar
 
     entries = [
         {
@@ -106,10 +115,36 @@ def capabilities(conn=None):
             "configured": True,
             "coverage": "Published NVIDIA announcements in the current rolling feed.",
             "source_url": "https://nvidianews.nvidia.com/rss",
-            "cadence": "Opt-in foreground schedule with a one-hour success cache.",
+            "cadence": "Every four hours for an eligible watchlist listing, with a one-hour success cache and manual overrides.",
             "retention": "headline, official URL, publication timestamp and feed hash",
         },
     ]
+    entries.append(
+        {
+            "id": "sec_index",
+            "provider": "SEC EDGAR",
+            "configured": bool(sec_contact()),
+            "coverage": "Every 8-K, 10-Q, 10-K and amendment in the issuer's recent submissions array.",
+            "source_url": "https://www.sec.gov/search-filings/edgar-application-programming-interfaces",
+            "cadence": "Hourly by default; shared SEC cooldown; one-minute success cache.",
+            "retention": "Index bytes, individual accessions and official primary document links.",
+        }
+    )
+    entries.extend([
+        {"id":"sec_operating", "provider":"SEC EDGAR", "configured":bool(sec_contact()),
+         "coverage":"Verified issuer's reported consolidated standalone quarterly US GAAP OperatingIncomeLoss in USD.",
+         "source_url":"https://www.sec.gov/search-filings/edgar-application-programming-interfaces",
+         "cadence":"Daily when identified SEC access is configured. Shares the SEC publisher cooldown.",
+         "retention":"Public XBRL concept response, filing accession and exact data locator."},
+        {"id":"cma_cases", "provider":"Competition and Markets Authority", "configured":True,
+         "coverage":"UK merger cases with two named parties and a verified issuer name match.",
+         "source_url":"https://www.gov.uk/cma-cases", "cadence":"Every four hours by default, with shared paginated discovery and publisher cooldown.",
+         "retention":"Public case document, change history and dated passages."},
+        {"id":"amd_ir", "provider":"AMD Investor Relations", "configured":True,
+         "coverage":"AMD official rolling releases and archive originals for identified acquisitions.",
+         "source_url":"https://ir.amd.com/news-events/press-releases/rss", "cadence":"Every four hours by default, with source retries and a ten-minute success cache.",
+         "retention":"Dated release headlines, canonical links and hashes."},
+    ])
     entries.append(
         {
             "id": "sec_filing",
@@ -132,6 +167,8 @@ def capabilities(conn=None):
                 "configured": True,
                 "coverage": "Published annual shareholder meeting."
                 if route.startswith("msft_calendar")
+                else "Selected first-party cryptography statements and formal cross-sector actions from the latest 100 feed items."
+                if route in market_statements.ROUTES
                 else "Reported Q1 FY27 and Q1 FY26 GAAP revenue and outlook qualification."
                 if route == "msft_release"
                 else "Up to 20 CMA press releases per named Microsoft or NVIDIA query; only direct headline matches."
@@ -140,7 +177,8 @@ def capabilities(conn=None):
                 if route == "bls_calendar"
                 else "Regular US policy meetings on the Federal Reserve calendar for the current and following year.",
                 "source_url": "https://" + host + path,
-                "cadence": "One-hour success cache, publisher-wide retry and spacing.",
+                "cadence": "Fifteen-minute checks for active watchlists." if route in market_statements.ROUTES
+                    else "One-hour success cache, publisher-wide retry and spacing.",
                 "retention": "Selected passages, published dates and source hash.",
             }
         )
@@ -171,7 +209,7 @@ class SourceError(ValueError):
         self.retry_at = retry_at
 
 
-def _public_addresses(host):
+def _public_addresses(host, timeout=4):
     # System DNS resolvers need not respect a socket timeout. Bound both the caller's
     # wait and the number of outstanding lookups if the operating system stalls.
     if not _DNS_SLOTS.acquire(blocking=False):
@@ -188,7 +226,7 @@ def _public_addresses(host):
 
     threading.Thread(target=resolve, daemon=True).start()
     try:
-        addresses = outcome.get(timeout=4)
+        addresses = outcome.get(timeout=min(4, timeout))
     except queue.Empty:
         raise SourceError("unavailable", "Source name resolution timed out.") from None
     if not addresses or any(
@@ -220,24 +258,43 @@ def _retry_at(value):
     )
 
 
-def _fetch(host, path, *, headers=None, limit=2_000_000):
+def _fetch_origin(host, path, *, headers=None, limit=2_000_000, conditional=False, deadline=None):
     """No proxy, redirects or DNS re-resolution after address validation. TLS uses the original hostname."""
     from .sources_calendar import MSFT_HOST, FED_HOST, CMA_HOST
-    from . import bls_calendar
+    from . import bls_calendar, market_statements
+    from .monitor_feeds import PUBLIC_HOSTS
+    from .monitor_alerts import MEDIA_HOSTS
+    from .impact_sources import HOSTS as IMPACT_HOSTS
     from .filing_passages import ARCHIVE_HOST
 
-    if host not in (ISSUER_HOST, SEC_HOST, FISCAL_HOST, MSFT_HOST, FED_HOST, CMA_HOST, ARCHIVE_HOST, MSFT_CDN_HOST, bls_calendar.HOST):
+    if host not in (ISSUER_HOST, SEC_HOST, FISCAL_HOST, MSFT_HOST, FED_HOST, CMA_HOST, ARCHIVE_HOST, MSFT_CDN_HOST, bls_calendar.HOST, "ir.amd.com", "ir.homedepot.com") and host not in PUBLIC_HOSTS and host not in MEDIA_HOSTS and host not in IMPACT_HOSTS and host not in {r[0] for r in market_statements.ROUTES.values()}:
         raise ValueError("Unsupported public source.")
     connection = HTTPSConnection(host, timeout=10)
+    deadline = min(deadline if deadline is not None else float("inf"), time.monotonic() + 18)
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise SourceError("unavailable", "Source exceeded its time budget.")
+        return min(10, left)
+
     try:
-        deadline = time.monotonic() + 18
-        entry = _public_addresses(host)[0]
+        entry = _public_addresses(host, timeout=remaining())[0]
         with socket.socket(entry[0], entry[1], entry[2]) as sock:
-            sock.settimeout(10)
+            sock.settimeout(remaining())
             sock.connect(entry[4])
-            connection.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            sock.settimeout(remaining())
+            context = ssl.create_default_context()
+            context.load_verify_locations(cafile=certifi.where())
+            tls = context.wrap_socket(sock, server_hostname=host)
+            connection.sock = tls
+            tls.settimeout(remaining())
             connection.request("GET", path, headers={"User-Agent": "StockInsight/1.0", **(headers or {})})
+            tls.settimeout(remaining())
             response = connection.getresponse()
+            metadata = {name: response.getheader(name) for name in ("ETag", "Last-Modified", "Cache-Control")}
+            if conditional and response.status == 304:
+                return 304, metadata, b""
             if response.status != 200:
                 status = {
                     401: "unavailable",
@@ -252,17 +309,89 @@ def _fetch(host, path, *, headers=None, limit=2_000_000):
                 )
             chunks = bytearray()
             while len(chunks) <= limit:
-                if time.monotonic() > deadline:
-                    raise SourceError("unavailable", "Source exceeded its time budget.")
-                chunk = response.read1(min(65536, limit + 1 - len(chunks)))
+                chunk = b""
+                if not response.isclosed():
+                    tls.settimeout(remaining())
+                    chunk = response.read1(min(65536, limit + 1 - len(chunks)))
                 if not chunk:
-                    return bytes(chunks)
+                    if response.length:
+                        raise SourceError("unavailable", "Source returned an incomplete response.")
+                    return 200, metadata, bytes(chunks)
                 chunks.extend(chunk)
             raise SourceError("error", "Source exceeded the response size limit.")
+    except ssl.SSLCertVerificationError:
+        raise SourceError("unavailable", "The source TLS certificate could not be verified.") from None
     except (OSError, HTTPException):
         raise SourceError("unavailable", "Verified HTTPS request failed or timed out.") from None
     finally:
         connection.close()
+
+
+def _fetch(host, path, *, headers=None, limit=2_000_000):
+    return _fetch_response(host, path, headers=headers, limit=limit)[2]
+
+
+def _sec_pace():
+    """Share this process's public SEC allowance between monitoring, mappings and evidence."""
+    global _SEC_NEXT_START
+    with _SEC_GATE:
+        if _SEC_BACKOFF and datetime.fromisoformat(_SEC_BACKOFF) > datetime.now(timezone.utc):
+            raise SourceError("rate_limited", "SEC publisher cooldown remains active.", _SEC_BACKOFF)
+        delay = _SEC_NEXT_START - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        _SEC_NEXT_START = time.monotonic() + 1
+
+
+def _fetch_response(host, path, *, headers=None, limit=2_000_000, conditional=False, deadline=None):
+    """Reuse a recent successful public response for overlapping research/monitor reads."""
+    from . import bls_calendar, issuer_news, sources_calendar
+
+    sec = host in (SEC_HOST, "www.sec.gov", "efts.sec.gov")
+    shared = ((host, path) == (issuer_news.HOST, issuer_news.PATH)
+              or (host, path) == (bls_calendar.HOST, bls_calendar.PATH)
+              or (host, path) in (sources_calendar.ROUTES[r][:2] for r in ("fed_calendar", "msft_calendar"))
+              or (host == SEC_HOST and re.fullmatch(r"/submissions/CIK[0-9]{10}\.json", path)))
+    request = {"User-Agent": "StockInsight/1.0", **(headers or {})}
+    validators = ("If-None-Match", "If-Modified-Since")
+    cacheable = shared and set(request) <= {"User-Agent", *validators}
+    key = host, path, request["User-Agent"], limit
+
+    def read():
+        global _SEC_BACKOFF
+        if sec:
+            _sec_pace()
+        try:
+            return _fetch_origin(host, path, headers=headers, limit=limit, conditional=conditional, deadline=deadline)
+        except SourceError as exc:
+            if sec and exc.retry_at:
+                with _SEC_GATE:
+                    _SEC_BACKOFF = max(_SEC_BACKOFF or "", exc.retry_at)
+            raise
+
+    if not cacheable:
+        return read()
+    # No network wait under the cache's global lock. Concurrent reads of the same
+    # resource serialize through a fixed set of locks, independent of issuer count.
+    with _FETCH_LOCKS[hash(key) % len(_FETCH_LOCKS)]:
+        with _CACHE_GUARD:
+            cached = _PUBLIC_CACHE.get(key)
+            if (cached and not any(h in request for h in validators) and time.monotonic() < cached[0]
+                    and cached[1] == datetime.now(timezone.utc).date()):
+                _, _, old_headers, body = cached
+                return 200, {**old_headers, "StockInsight-Cached": True}, body
+        status, meta, body = read()
+        with _CACHE_GUARD:
+            if status == 200:
+                _PUBLIC_CACHE.pop(key, None)
+                directives = (meta.get("Cache-Control") or "").casefold()
+                if not re.search(r"(?:^|,)\s*(?:no-store|no-cache|private)\b", directives):
+                    max_age = re.search(r"(?:^|,)\s*max-age\s*=\s*(\d+)", directives)
+                    lifetime = min(60, int(max_age[1])) if max_age else 60
+                    _PUBLIC_CACHE[key] = time.monotonic() + lifetime, datetime.now(timezone.utc).date(), meta, body
+                    if len(_PUBLIC_CACHE) > 16:
+                        _PUBLIC_CACHE.popitem(last=False)
+        return status, meta, body
 
 
 def _begin_fiscal(conn, operation, instrument_id=None):

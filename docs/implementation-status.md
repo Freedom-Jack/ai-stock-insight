@@ -1,5 +1,23 @@
 # Stock Insight implementation record
 
+## 2026-12-05 · 重大公告首报和事件研究跟踪
+
+工作台在采集 CISA 和 OpenAI 的符合条件的正式公告时，可先生成有出处的初报。已保存的事件研究支持手动开启持续跟踪。新材料能连接到原有研究，且带来了新的公司经营证据、限制条件或来源更正时，前台调度将研究版本与本地通知一并保存。用户可从首页的信号、跟踪和状态页打开对应版本。基础流程不调用模型。[独立复验、范围和来源表](acceptance/impact-monitor-notification.md)
+
+两次备份和个人桌面更新均已验收。重启后的真实来源检查、同一正式公告去重、61 项名单顺序及关闭外部投递时的本地报告已逐项核对。修正了实际研究报告中的跨主题误连。最终构建全仓 507 项通过、3 项条件跳过。PQC 与红海航运在给定材料回放中均命中目标发行人，仅给公开标题时仍为 0/2。[最终实网查询记录](acceptance/impact-monitor-public-probe-20261205.json)
+
+## 2026-12-04 · 个人桌面部署与事件影响研究
+
+先备份日常使用的工作区，再经托盘更新。三个名单、61 个成员的原始顺序与备份一致。最终运行进程在重启后自动写入 Nasdaq 收据 #44。个人数据盘上留有可离线筛选的逐标的覆盖表。已在实际桌面从旧监管公告生成研究报告，复用本地已核实发行人并回读冻结证据。[部署、来源与实际边界](acceptance/monitoring-personal-desktop.md)
+
+研究复用现有事件、问题版本与发行人身份，按需查询公共目录、监管材料和采购记录，支持截止日回放及复查。PQC 与红海航运两案冻结回放的名单外发现为 2/2，只给事件标题的实网发现为 0/2。新增研究费用为 0。[研究与验收报告](acceptance/event-impact-architecture-verification.md) · [实网与回放明细](acceptance/event-impact-results.json)
+
+## 2026-12-04 · 第一阶段 monitoring
+
+在既有个人工作台完成免费来源监控、发行人披露与日历版本、IEX 行情规则、只读券商范围、来源健康及持久化通知重试。公共事件、已接受关注范围和独立授权的实际持仓分别保留。工作台能在关闭模型时采集、归并、提醒并回读对应证据。源码基线为 `main@67a31b3` 加既有工作区改动。该记录描述本地源码和隔离验收；本次未更新正在使用的个人工作台。[运行方式、验收与架构复核](acceptance/monitoring-phase1.md)
+
+正常桌面联网观察 106 秒，保存 327 份静默基线与 1 份来源故障，重启后收据仍在。全仓 463 项中 460 项通过，3 项托盘测试按条件跳过。BLS 与 NVIDIA IR 的本机访问故障、SEC 联系身份、IBKR 会话、Alpaca 凭据及外部收件仍有缺口。[公共源逐项结果](acceptance/monitoring-phase1-sources.md) · [行情与券商](acceptance/monitoring-phase1-market.md) · [真实载荷回放](acceptance/monitoring-phase1-integration.md)
+
 ## Historical replay and private assistant handoff
 
 On November 22, 2026, the starting local HEAD and GitHub development branch both resolved to `6586cb017f6133412ebbd9aaaf132535449fd7d3` in `E:\OpenAI\ChatGPTDesktop\worktrees\2541\ai-stock-insight`. The older Windows release below is an ancestor. The first assistant implementation checkpoint is `69879b1042587ade86130400a3ee8024d685a589`. The final changes add schema 11 research recovery, tunnel setup and the verification record. The local example watchlist edit and both untracked review documents are preserved. [Development branch](https://github.com/Freedom-Jack/ai-stock-insight/tree/codex/stock-insight-i1-i2) · [First implementation checkpoint](https://github.com/Freedom-Jack/ai-stock-insight/commit/69879b1042587ade86130400a3ee8024d685a589)

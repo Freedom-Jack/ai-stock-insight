@@ -1,0 +1,26 @@
+<div class="page-heading"><div><div class="rubric">{% if locale == 'zh-CN' %}{{ date_label.strftime('%Y年%m月%d日') }} {{ tr(date_label.strftime('%A')) }} · {{ date_label.strftime('%Z') }}{% else %}{{ date_label.strftime('%A, %B %d, %Y · %Z') }}{% endif %}</div><h1>{{ tr("Reading queue") }}</h1></div>
+  <a class="text-action" href="/questions/history">{{ tr("Run history") }} <span aria-hidden="true">↗</span></a>
+</div>
+<div class="today-grid">
+  <div class="today-reading">{% include 'priorities.html' %}</div>
+  <aside class="desk-rail">
+    {% if saved_portfolio and saved_portfolio.comparison %}
+    <section class="rail-block"><div class="rail-heading"><h2>{{ tr("Scenario comparison") }}</h2><span class="rubric">{{ tr("Portfolio") }}</span></div>
+      <p>{{ saved_portfolio.summary }}</p>
+      <div class="research-reader miniature">{% for c in saved_portfolio.comparison %}
+        <a class="preview-row" href="{{ c.url }}"><span>{{ c.benchmark }}</span><span class="axis" aria-hidden="true"><span class="bar {{ 'plus' if c.increase else '' }}" style="width:{{ c.width }}%"></span></span><b>{{ c.value }}</b></a>
+      {% endfor %}</div>
+      <p class="meta">{{ tr("{0} · {1} worst of {2} sessions · {3}", saved_portfolio.model|replace('_',' ')|capitalize, saved_portfolio.count, saved_portfolio.window, saved_portfolio.as_of[:10]) }}</p><a class="text-action" href="{{ saved_portfolio.url }}">{{ tr("Explore scenarios") }} <span aria-hidden="true">↗</span></a>
+    </section>{% endif %}
+    <section class="rail-block"><div class="rail-heading"><h2>{{ tr("Watchlists") }}</h2><span class="rubric">{{ tr("{0} lists", universe.sources|length) }}</span></div>
+      {% for s in universe.sources[:4] %}<a class="rail-row" href="/universe#list-{{ s.id }}"><b>{{ s.alias }}</b><span>{{ s.status }} ↗</span></a>
+      {% else %}<p>{{ tr("Your workspace has no watchlists yet.") }}</p>{% endfor %}
+      <a class="text-action" href="/universe">{{ tr('Browse watchlists') if universe.sources else tr('Set up companies & themes') }} <span aria-hidden="true">↗</span></a>
+    </section>
+    <section class="rail-block"><div class="rail-heading"><h2>{{ tr("On the calendar") }}</h2></div>
+      {% for e in monitor.upcoming[:3] %}<div class="calendar-row"><small>{{ e.day or tr('Date pending') }} · {{ e.ticker or e.raw_label }}</small><b>{{ e.title }}</b></div>
+      {% else %}<p>{{ tr("No upcoming watchlist events.") }}</p>{% endfor %}<a class="text-action" href="/upcoming">{{ tr("Upcoming research") }} <span aria-hidden="true">↗</span></a>
+    </section>
+  </aside>
+</div>
+{% if monitor.events %}<details><summary>{{ tr("Recent watchlist events") }}</summary>{% for e in monitor.events[:5] %}<p><small>{{ e.ticker or e.raw_label }} · {{ (e.occurred_at or e.scheduled_start or 'Date unknown')[:10] }}</small><br><a href="/events/{{ e.version_id }}">{{ e.title|replace('_',' ') }}</a></p>{% endfor %}</details>{% endif %}

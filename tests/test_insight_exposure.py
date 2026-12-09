@@ -392,7 +392,7 @@ class ExposureReviewTests(unittest.TestCase):
             universe.accept_candidate(self.conn, candidate["id"])
         self.assertEqual(targets(), [])
 
-    def test_narrow_goal_checks_only_approved_counterparty_route_and_withdraws_it(self):
+    def test_revocation_withdraws_peer_from_goal_coverage_while_watchlist_checks_continue(self):
         from stockinsight import monitor
 
         goals.save(
@@ -427,15 +427,19 @@ class ExposureReviewTests(unittest.TestCase):
 
         def dispatch(stamp):
             with patch.object(monitor, "_capture", return_value={"status": "ok"}) as capture:
-                for _ in range(16):
+                active = self.conn.execute(
+                    "SELECT count(*) FROM monitor_schedules WHERE enabled=1 AND superseded_at IS NULL"
+                ).fetchone()[0]
+                for _ in range(active + 1):
                     if monitor.tick(self.conn, at=stamp) is None:
                         break
                 return [c.args[2] for c in capture.call_args_list if c.args[1]["id"] == self.nvda]
 
-        self.assertEqual(dispatch(stamp), ["issuer_news"])
+        watch_routes = goals.routes(self.conn, self.listings["NVDA"])
+        self.assertCountEqual(dispatch(stamp), watch_routes)
         exposure.action(self.conn, "exposure-revoke", {"proposal": approved, "reason": "Agreement ended."})
         due = (datetime.fromisoformat(stamp) + timedelta(hours=4)).isoformat()
-        self.assertEqual(dispatch(due), [])
+        self.assertCountEqual(dispatch(due), [route for route, minutes in watch_routes.items() if minutes <= 240])
         goals.reconcile_sources(self.conn, [plan], due)
         self.assertEqual(dispatch(due), [])
         self.assertFalse(peer_coverage(due))
@@ -444,7 +448,7 @@ class ExposureReviewTests(unittest.TestCase):
                 "SELECT enabled FROM monitor_schedules WHERE instrument_id=? AND provider='issuer_news' AND superseded_at IS NULL",
                 (self.nvda,),
             ).fetchone()[0],
-            0,
+            1,
         )
 
     def test_retired_negated_hypothetical_and_unrelated_terms_cannot_establish_relationship(self):

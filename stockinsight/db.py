@@ -64,7 +64,10 @@ def _apply(conn, script):
 
 
 def migrations():
-    from . import agenda, assistant, delivery, evidence, exposure, gaps, goals, journal, memory, methods, monitor, research, sources_calendar, supplier, universe
+    from . import gdelt_recovery, impact_watch, listing_directory, monitor_alerts, monitor_market, monitor_stream
+    from . import customer_research, forecast_review, portfolio_funding
+    from . import agenda, assistant, delivery, evidence, exposure, gaps, goals, journal, memory, methods, monitor, questions, research, sources_calendar, supplier, universe
+    from . import backup, cma_announcements, disclosures, guidance, merger_sources, mergers, priorities, sec_directory, selection, selection_reviews, watch_files
 
     return [
         FOUNDATION + universe.SCHEMA + evidence.SCHEMA + research.SCHEMA,
@@ -79,6 +82,32 @@ def migrations():
         assistant.SCHEMA,
         assistant.RECOVERY,
         supplier.SCHEMA,
+        questions.SCHEMA,
+        questions.CASE_SCHEMA,
+        questions.PASSAGE_SCHEMA,
+        guidance.SCHEMA,
+        sec_directory.SCHEMA,
+        watch_files.SCHEMA + disclosures.SCHEMA + selection.SCHEMA,
+        disclosures.WITNESSES,
+        merger_sources.SCHEMA + mergers.SCHEMA,
+        cma_announcements.SCHEMA,
+        selection_reviews.SCHEMA,
+        priorities.SCHEMA,
+        backup.SCHEMA + watch_files.OBSERVATION_WINDOWS,
+        customer_research.SCHEMA,
+        portfolio_funding.SCHEMA,
+        forecast_review.SCHEMA,
+        forecast_review.RECHECK_RETAINED,
+        delivery.MONITOR_RETRY_SCHEMA,
+        monitor_stream.SCHEMA,
+        monitor_market.SCHEMA,
+        monitor_stream.TIMING,
+        impact_watch.SCHEMA,
+        listing_directory.SCHEMA + monitor_alerts.SCHEMA,
+        monitor_alerts.RECEIPTS,
+        monitor_alerts.WITNESSES,
+        gdelt_recovery.SCHEMA,
+        "ALTER TABLE alert_observed_receipts ADD COLUMN outcome TEXT NOT NULL DEFAULT 'observed' CHECK(outcome IN ('observed','not_received'));",
     ]
 
 

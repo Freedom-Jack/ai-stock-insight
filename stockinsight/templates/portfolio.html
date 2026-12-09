@@ -1,0 +1,63 @@
+<div class="page-heading"><h1>{{ tr("Portfolio analysis") }}</h1>{% if reports %}<a class="text-action" href="#saved-comparisons">{{ tr("Saved comparisons ↓") }}</a>{% endif %}</div>
+{% if saved_portfolio and not result %}<section class="portfolio-feature"><div class="rubric">{{ tr("Saved research · {0}", saved_portfolio.as_of[:10]) }}</div><h2><a href="{{ saved_portfolio.url }}">{{ saved_portfolio.title }}</a></h2><p>{{ saved_portfolio.summary }}</p><a class="text-action" href="{{ saved_portfolio.url }}">{{ tr("Explore scenarios ↗") }}</a></section>{% endif %}
+<p><a href="/portfolio/funding">{{ tr("Compare cash, a holding switch and keeping the portfolio") }}</a></p>
+{% if snapshots %}
+<details{% if not reports and not result %} open{% endif %}><summary>{{ tr("Run a new comparison") }}</summary>
+<form method="post" action="/portfolio/analyze">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>{{ tr("Frozen snapshot") }}
+    <select name="snapshot_ref">{% for s in snapshots %}
+      <option value="{{ s.ref }}">{{ tr("{0} · {1} · {2} positions · {3}", s.as_of, s.kind|replace('_',' '), s.count, s.ref[:10]) }}</option>
+    {% endfor %}</select>
+  </label>
+  <label>{{ tr("Stress benchmark") }} <input name="benchmark" value="SPY" required></label>
+  <label>{{ tr("Trading sessions") }} <input name="window" type="number" min="1" max="1260" placeholder="{{ tr("Full snapshot") }}"></label>
+  <label>{{ tr("Worst days to replay") }} <input name="count" type="number" min="1" placeholder="{{ tr("Up to 25") }}"></label>
+  <label>{{ tr("Symbols to compare") }} <input name="focus" placeholder="NVDA, LITE, COHR"></label>
+  <details><summary>{{ tr("Compare a proposed trade") }}</summary>
+    <label>{{ tr("Sell or draw cash from") }} <input name="sell" placeholder="{{ tr("COHR or CASH") }}"></label>
+    <label>{{ tr("Buy") }} <input name="buy" placeholder="LITE"></label>
+    <label>{{ tr("Amount in snapshot units") }} <input name="amount" type="number" step="any" min="0"></label>
+  </details>
+  <details><summary>{{ tr("Custom scenarios or multiple alternatives") }}</summary>
+    <label>{{ tr("Scenario JSON") }} <textarea name="scenario" rows="2"></textarea></label>
+    <label>{{ tr("Alternatives JSON") }} <textarea name="alternatives" rows="2">[]</textarea></label>
+  </details>
+  <button type="submit">{{ tr("Run comparison") }}</button>
+</form></details>
+<details><summary>{{ tr("Snapshot references for your assistant") }}</summary>
+  {% for s in snapshots %}<p>{{ s.as_of }} · <code>{{ s.ref }}</code></p>{% endfor %}
+</details>
+{% else %}
+<p>{{ tr("Freeze the active watchlist with the desk's") }} <code>portfolio watchlist</code> {{ tr("command, or use") }} <code>portfolio import</code> {{ tr("to open a dated portfolio snapshot.") }}</p>
+{% endif %}
+<details><summary>{{ tr("Import a frozen snapshot") }}</summary>
+  <form method="post" action="/portfolio/import"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>{{ tr("Version 1 snapshot JSON") }} <textarea name="packet" rows="4" required></textarea></label>
+    <button type="submit">{{ tr("Save snapshot locally") }}</button></form>
+</details>
+{% if reports %}
+<h2 id="saved-comparisons">{{ tr("Saved comparisons") }}</h2><ul>{% for r in reports %}<li><a href="/portfolio?report={{ r.ref }}#comparison-results">{{ r.as_of }} · {{ r.scenario.benchmark or r.scenario.horizon }} · {{ r.ref[:8] }}</a></li>{% endfor %}</ul>
+{% endif %}
+{% if result %}
+<h2 id="comparison-results">{{ tr("Comparison results") }}</h2>
+{% if edition %}<p><a href="/questions/{{ edition.question }}/{{ edition.edition }}">{{ tr("Explore scenarios, sample days and contributors") }}</a></p>{% endif %}
+<p>{{ tr("{0} positions · {1} · {2} · {3} · {4}", result.position_count, result.kind|replace('_',' '), result.as_of, result.currency, result.status) }}</p>
+{% if result.scenario.kind=='historical_worst' and result.baseline %}
+{% macro amount(value) %}{% if value is none %}{{ tr("Unavailable") }}{% elif result.unit=='weight' %}{{ '%.2f%%'|format(value*100) }}{% else %}{{ '{:,.2f}'.format(value) }}{% endif %}{% endmacro %}
+<table><thead><tr><th>{{ tr("Portfolio") }}</th><th>{{ tr("Average loss") }}</th><th>{{ tr("Covered loss") }}</th><th>{{ tr("Incremental loss") }}</th></tr></thead><tbody>
+<tr><td>{{ tr("Baseline") }}</td><td>{{ amount(result.baseline.loss) }}</td><td>{{ amount(result.baseline.covered_loss) }}</td><td>0</td></tr>
+{% for a in result.alternatives %}<tr><td>{{ a.name }}</td><td>{{ amount(a.after.loss) }}</td><td>{{ amount(a.after.covered_loss) }}</td><td>{{ amount(a.incremental.loss) }}</td></tr>{% endfor %}
+</tbody></table>
+{% elif result.status=='benchmark_gap' %}<p>{{ tr("The benchmark has {0} missing daily returns in this window.", result.benchmark_missing|length) }}</p>
+{% else %}<p>{{ result.scenario.assumption }} · {{ result.scenario.horizon }}</p>
+<p>{{ tr("Baseline loss range in snapshot units · {0}", result.baseline.loss_range if result.baseline.loss_range is not none else tr('Unavailable')) }}</p>
+{% for a in result.alternatives %}<p>{{ tr("{0} · Incremental loss range {1}", a.name, a.incremental.loss_range if a.incremental.loss_range is not none else tr('unavailable')) }}</p>{% endfor %}
+{% endif %}
+{% for r in result.risk %}<p>{{ tr("{0} sessions · {1} capital covered", r.sessions, '%.1f%%'|format(r.covered_fraction*100)) }}
+{% if r.covered_annualized_volatility is defined %} {{ tr("· {0} annualized volatility of covered positions", '%.2f%%'|format(r.covered_annualized_volatility*100)) }}{% endif %}</p>{% endfor %}
+{% for r in result.risk if r.focus_pairs %}<details><summary>{{ tr("Compare securities · {0} sessions", r.sessions) }}</summary>
+<p>{{ tr("{0} to {1} · correlation of daily returns", r.first, r.last) }}</p><table><thead><tr><th scope="col">{{ tr("First security") }}</th><th scope="col">{{ tr("Second security") }}</th><th scope="col">{{ tr("Correlation") }}</th></tr></thead>
+<tbody>{% for pair in r.focus_pairs %}<tr><th scope="row">{{ pair.a }}</th><td>{{ pair.b }}</td><td>{{ '%.3f'|format(pair.pearson) if pair.pearson is number else tr('Unavailable') }}</td></tr>{% endfor %}</tbody></table></details>{% endfor %}
+<a href="/portfolio/reports/{{ result.report_ref }}">{{ tr("Download full report with contributions and coverage") }}</a>
+{% endif %}

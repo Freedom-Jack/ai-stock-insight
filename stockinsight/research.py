@@ -3,11 +3,13 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from . import assessment, gaps, universe
+from . import assessment, gaps, guidance, universe
 from .assessment import required_checks
 from .db import instant, is_fixture, now, uid, write
 
@@ -80,32 +82,68 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _new_job(db, case_id, revision, key, seq):
+def _interpret(db, item, question, origin, scenario=None):
+    from . import announcement_research, price_research
+
+    method = METHOD
+    if not is_fixture(db) and announcement_research.accepts(question, item):
+        method = announcement_research.METHOD
+    elif price_research.accepts(question):
+        method = price_research.METHOD
+    result = guidance.interpret(question, origin=origin, method_version=method)
+    # Present method teaching and test designs immediately. Mixed requests
+    # with financial observations still go through the normal evidence gates.
+    objective = assessment.objective(question)
+    supplied_example = bool(result["scenario_calculations"]) and bool(re.search(
+        r"假设|假想|不计成本|hypothetical|assume|before costs", question, re.I
+    ))
+    result["discussion_only"] = (
+        (result["task_mode"] in ("education", "exploration", "clarification") or supplied_example or result["needs_payoff_inputs"])
+        and bool(result["scope_notes"])
+        and not objective.metrics and not objective.checks and method == METHOD
+        and not re.search(r"财报|营收|股价|买入|卖出|实际收益|backtest (?:it|this) now", question, re.I)
+    )
+    if scenario is not None:
+        result["scenario"] = scenario
+        result["scope_notes"].append(scenario["summary"])
+        if guidance.scenario_question(question, scenario["kind"]) and not objective.metrics and not objective.checks:
+            result["discussion_only"] = True
+            if not result["premises"]:
+                result.update(task_mode="lookup", intervention_level="L0", next_checks=[])
+    return result
+
+
+def _new_job(db, case_id, revision, key, seq, interpretation):
     job_id = uid("job")
     db.execute(
-        "INSERT INTO jobs(id,case_id,base_revision,request_key,state,created_at,commit_seq) "
-        "VALUES (?,?,?,?,'ready',?,?)",
-        (job_id, case_id, revision, key, now(), seq),
+        "INSERT INTO jobs(id,case_id,base_revision,request_key,state,created_at,commit_seq,guidance) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (job_id, case_id, revision, key, "discussed" if interpretation["discussion_only"] else "ready",
+         now(), seq, encode(interpretation)),
     )
     return job_id
 
 
-def ask(db, instrument_id, question, *, cutoff=None, request_key=None):
-    question = question.strip()
-    if not 1 <= len(question) <= 3000:
+def ask(db, instrument_id, question, *, cutoff=None, request_key=None, scenario=None, _commit_seq=None):
+    if not isinstance(question, str) or not question.strip() or len(question) > 3000:
         raise ValueError("Enter a research question of 1–3000 characters")
     cutoff = instant(cutoff) if cutoff else None
     if cutoff and cutoff > now():
         raise ValueError("Historical cutoff must have passed")
+    if scenario is not None:
+        from . import scenarios
+        scenario = scenarios.evaluate(scenario)
     key = request_key or uid("request")
-    with write(db) as seq:
+    with (write(db) if _commit_seq is None else nullcontext(_commit_seq)) as seq:
         previous = db.execute(
-            "SELECT jobs.id,c.question,c.instrument_id,c.cutoff FROM jobs "
+            "SELECT jobs.id,c.question,c.instrument_id,c.cutoff,jobs.guidance FROM jobs "
             "JOIN cases c ON c.id=jobs.case_id WHERE request_key=?",
             (key,),
         ).fetchone()
         if previous:
-            if tuple(previous)[1:] != (question, instrument_id, cutoff):
+            prior = json.loads(previous["guidance"] or "{}")
+            if (tuple(previous)[1:4] != (question, instrument_id, cutoff) or "followup_request" in prior
+                    or prior.get("scenario", {}).get("inputs") != (scenario["inputs"] if scenario else None)):
                 raise ValueError("idempotency_conflict")
             return previous["id"]
         item = universe.instrument(db, instrument_id)
@@ -116,10 +154,17 @@ def ask(db, instrument_id, question, *, cutoff=None, request_key=None):
             "INSERT INTO cases(id,instrument_id,question,cutoff,created_at,commit_seq) VALUES(?,?,?,?,?,?)",
             (case_id, instrument_id, question, cutoff, now(), seq),
         )
-        return _new_job(db, case_id, 0, key, seq)
+        return _new_job(db, case_id, 0, key, seq, _interpret(db, item, question, "user_request", scenario))
 
 
-def continuation(db, case_id, *, request_key=None, expected_revision=None):
+def continuation(db, case_id, *, request_key=None, expected_revision=None, question=None, scenario=None):
+    if question is not None and (not isinstance(question, str) or not question.strip() or len(question) > 3000):
+        raise ValueError("Enter a follow-up of 1–3000 characters")
+    if scenario is not None:
+        from . import scenarios
+        scenario = scenarios.evaluate(scenario)
+        if question is None:
+            raise ValueError("Enter the question for the revised hypothetical inputs.")
     with write(db) as seq:
         case = db.execute("SELECT * FROM cases WHERE id=?", (case_id,)).fetchone()
         if not case:
@@ -128,16 +173,43 @@ def continuation(db, case_id, *, request_key=None, expected_revision=None):
             raise ValueError("Continuation requires a base revision")
         key = "continue:" + (request_key or uid("request"))
         previous = db.execute(
-            "SELECT id,case_id,base_revision FROM jobs WHERE request_key=?", (key,)
+            "SELECT id,case_id,base_revision,guidance FROM jobs WHERE request_key=?", (key,)
         ).fetchone()
         if previous:
-            if (previous["case_id"], previous["base_revision"]) != (case_id, expected_revision):
+            pinned = json.loads(previous["guidance"] or "{}")
+            if ((previous["case_id"], previous["base_revision"]) != (case_id, expected_revision)
+                    or pinned.get("followup_request") != question
+                    or pinned.get("supplied_scenario_inputs") != (scenario["inputs"] if scenario else None)):
                 raise ValueError("idempotency_conflict")
             return previous["id"]
         if expected_revision is not None and case["revision"] != expected_revision:
             raise ValueError("Case changed. Reload before investigating again.")
-        universe.instrument(db, case["instrument_id"])
-        return _new_job(db, case_id, case["revision"], key, seq)
+        item = universe.instrument(db, case["instrument_id"])
+        # An explicit change of question persists even if its evidence was
+        # incomplete. Automatic reruns cannot replace that instruction.
+        parent = db.execute(
+            """SELECT id,guidance FROM jobs WHERE case_id=? AND
+               json_extract(guidance,'$.followup_request') IS NOT NULL ORDER BY rowid DESC LIMIT 1""",
+            (case_id,),
+        ).fetchone() or db.execute(
+            """SELECT j.id,j.guidance FROM briefs b JOIN runs r ON r.id=b.run_id
+               JOIN jobs j ON j.id=r.job_id WHERE b.case_id=? AND b.revision=?""",
+            (case_id, case["revision"]),
+        ).fetchone() or db.execute(
+            "SELECT id,guidance FROM jobs WHERE case_id=? ORDER BY rowid LIMIT 1", (case_id,)
+        ).fetchone()
+        prior = json.loads(parent["guidance"] or "{}") if parent else {}
+        active_question = question or prior.get("original_request", case["question"])
+        origin = "user_followup" if question else prior.get("input_origin", "user_request")
+        supplied = scenario["inputs"] if scenario else None
+        if scenario is None and not question:
+            scenario = prior.get("scenario")
+        interpretation = _interpret(db, item, active_question, origin, scenario)
+        guidance.carry_context(interpretation, prior, parent["id"] if parent else None)
+        interpretation["followup_request"] = question
+        if supplied is not None:
+            interpretation["supplied_scenario_inputs"] = supplied
+        return _new_job(db, case_id, case["revision"], key, seq, interpretation)
 
 
 @dataclass(frozen=True)
@@ -159,7 +231,7 @@ def _deadline(seconds):
 
 def claim(db, job_id, execution_secret, request_id):
     """Called by the trusted dispatcher. The worker never chooses its identity."""
-    from . import announcement_research, memory, price_research
+    from . import memory, price_research
 
     with write(db) as seq:
         job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -179,11 +251,10 @@ def claim(db, job_id, execution_secret, request_id):
             db.execute("UPDATE runs SET state='expired',commit_seq=? WHERE id=?", (seq, old["id"]))
         case = db.execute("SELECT * FROM cases WHERE id=?", (job["case_id"],)).fetchone()
         item = universe.instrument(db, case["instrument_id"])
-        method = METHOD
-        if not is_fixture(db) and announcement_research.accepts(case["question"], item):
-            method = announcement_research.METHOD
-        elif price_research.accepts(case["question"]):
-            method = price_research.METHOD
+        interpretation = (json.loads(job["guidance"]) if job["guidance"] else
+                          _interpret(db, item, case["question"], "user_request"))
+        question = interpretation["original_request"]
+        method = interpretation["method_version"]
         context = {
             "instrument": {
                 k: item.get(k)
@@ -203,9 +274,10 @@ def claim(db, job_id, execution_secret, request_id):
             "base_revision": job["base_revision"],
             "at_seq": seq,
             "case_id": case["id"],
-            "question": case["question"],
+            "question": question,
+            "guidance": interpretation,
             "required_checks": (
-                ["price_context"] if method == price_research.METHOD else required_checks(case["question"])
+                ["price_context"] if method == price_research.METHOD else required_checks(question)
             ),
             "source_updates": memory.attachments(db,case["id"],job["base_revision"],case["cutoff"]),
             "dependencies": memory.dependencies(db,case["id"],job["base_revision"]),
@@ -263,6 +335,21 @@ def renew(db, lease):
         )
 
 
+def cancel(db, job_id):
+    """Fence this assignment at the next host operation, retaining committed evidence."""
+    with write(db) as seq:
+        job = db.execute("SELECT case_id,state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise ValueError("Unknown research job")
+        if job["state"] == "cancelled":
+            return job["case_id"]
+        if job["state"] not in ("ready", "leased"):
+            raise ValueError("Only queued or running research can be cancelled")
+        db.execute("UPDATE jobs SET state='cancelled',detail='Cancelled by user',commit_seq=? WHERE id=?", (seq, job_id))
+        db.execute("UPDATE runs SET state='cancelled',commit_seq=? WHERE job_id=? AND state='leased'", (seq, job_id))
+        return job["case_id"]
+
+
 def _close(db, run, state, detail, seq, runtime):
     db.execute(
         "UPDATE runs SET state=?,runtime=?,commit_seq=? WHERE id=?", (state, encode(runtime), seq, run["id"])
@@ -270,6 +357,9 @@ def _close(db, run, state, detail, seq, runtime):
     db.execute(
         "UPDATE jobs SET state=?,detail=?,commit_seq=? WHERE id=?", (state, detail, seq, run["job_id"])
     )
+    if state=="blocked":
+        from .question_sources import from_blocked
+        from_blocked(db,run["id"])
 
 
 def _strings(value, name, *, required=False):
@@ -297,11 +387,12 @@ def validate(db, run, body, receipts):
     if body["status"] not in ("partial", "complete", "blocked"):
         raise ValueError("Invalid result status")
     _strings([body["conclusion"]], "conclusion")
+    context = json.loads(run["context"])
+    direct = context.get("guidance", {}).get("task_mode") == "lookup" and body["status"] == "complete"
     for key in ("changes", "calculations", "alternative_explanations", "gaps", "next_steps"):
-        _strings(body[key], key, required=key in ("next_steps", "alternative_explanations"))
+        _strings(body[key], key, required=not direct and key in ("next_steps", "alternative_explanations"))
     if not isinstance(body["claims"], list) or len(body["claims"]) > 32:
         raise ValueError("Invalid claims")
-    context = json.loads(run["context"])
     read_ids, quoted_ids, calculation_inputs = set(), set(), {}
     for receipt in receipts:
         output = json.loads(receipt["output"])
@@ -361,6 +452,11 @@ def validate(db, run, body, receipts):
     return {
         "schema_version": "1.0",
         "assertions": assessment.validate_assessment(db, run, body, receipts),
+        "conclusion_scope": {
+            "intervention_level": "L4" if pending else context.get("guidance", {}).get("intervention_level"),
+            "content_status": body["status"],
+            "gap_ids": sorted(pending),
+        },
         "context": context,
         "passages": sorted(read_ids),
         "versions": retained_versions,
@@ -385,7 +481,16 @@ def submit(db, lease, body, runtime):
             db.execute("SELECT * FROM receipts WHERE run_id=? ORDER BY commit_seq", (lease.run_id,))
         )
         manifest = validate(db, run, body, receipts)
-        if revision != run["base_revision"]:
+        superseding_request = db.execute(
+            """SELECT 1 FROM jobs newer JOIN jobs original ON original.id=?
+               WHERE newer.case_id=original.case_id AND newer.rowid>original.rowid
+               AND json_extract(newer.guidance,'$.followup_request') IS NOT NULL
+               AND (json_extract(newer.guidance,'$.original_request')<>?
+                   OR json_extract(newer.guidance,'$.scenario.inputs') IS NOT json_extract(original.guidance,'$.scenario.inputs'))
+               LIMIT 1""",
+            (run["job_id"], manifest["context"]["question"]),
+        ).fetchone()
+        if revision != run["base_revision"] or superseding_request:
             db.execute(
                 "INSERT INTO reconciliation_drafts VALUES(?,?,?,?)",
                 (run["id"], "revision_conflict", encode(body), seq),
@@ -430,14 +535,19 @@ def submit(db, lease, body, runtime):
             )
             db.execute("INSERT INTO inbox VALUES(?,?,NULL,?)", (brief, stamp, seq))
             _close(db, run, "partial" if body["status"] == "partial" else "accepted", "", seq, runtime)
+            from .question_sources import from_brief
+            from_brief(db, brief)
             return brief
     raise ValueError("revision_conflict")
 
 
 def run_job(db, job_id, *, engine="responses"):
-    from . import executor, price_research
+    from . import executor, methods, price_research
     from .bridge import Bridge
 
+    row = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row and row["state"] == "discussed":
+        return None
     lease = claim(db, job_id, secrets.token_urlsafe(32), uid("dispatch"))
     bridge = Bridge(db, lease)
     context = json.loads(authorized(db, lease)["context"])
@@ -456,12 +566,14 @@ def run_job(db, job_id, *, engine="responses"):
                 "requests_attempted": 0,
             }
             result = price_research.execute(context, bridge.call, runtime)
-        elif not fixture and engine in ("local", "device"):
+        elif ((not fixture and engine in ("local", "device")) or
+              (fixture and (assessment.objective(context["question"]).operation or
+                            "historical_consensus" in context["required_checks"] and methods.frozen_comparison(db, context)))):
             from . import local_research
 
             runtime = {"adapter": engine, "billing_mode": "local_no_provider_charges"}
             bridge.financial_documents = context["method"] == METHOD
-            result = local_research.execute(context, bridge.call, on_device=engine == "device", runtime=runtime)
+            result = local_research.execute(context, bridge.call, on_device=not fixture and engine == "device", runtime=runtime)
         elif fixture or engine == "responses":
             if not fixture:
                 runtime = executor.preflight()

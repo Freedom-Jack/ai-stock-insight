@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from itertools import chain
 from pathlib import Path
@@ -143,26 +144,60 @@ _PRIVATE_REPORT_FIELDS = {
 _REPORT_COLUMNS = _PRIVATE_REPORT_FIELDS | {"CASH", "PNL"}
 
 
-def read_file(path):
+class SnapshotInProgress(ValueError):
+    """The selected bytes have not been published as a stable file yet."""
+
+
+def _read_without_writer(path, _flags):
+    """Give Python the same Windows handle whose share mode excludes writable handles."""
+    import msvcrt
+    import pywintypes
+    import win32con
+    import win32file
+
+    try:
+        handle = win32file.CreateFile(path, win32con.GENERIC_READ,
+                                      win32con.FILE_SHARE_READ | win32con.FILE_SHARE_DELETE,
+                                      None, win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None)
+    except pywintypes.error as exc:
+        if exc.winerror in (32, 33):
+            raise SnapshotInProgress("Waiting for the upstream writer to finish.") from None
+        raise OSError("Unable to open the selected instrument file.") from None
+    try:
+        fd = msvcrt.open_osfhandle(int(handle), os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        handle.Close()
+        raise
+    handle.Detach()  # fd now owns the original handle; closing the stream releases it.
+    return fd
+
+
+def _file_identity(metadata):
+    return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns
+
+
+def read_file(path, *, wait_for_writer=False):
     """Read the selected regular file after a stable interval; never retain its path."""
     try:
-        if not stat.S_ISREG(Path(path).stat().st_mode):
+        before = Path(path).stat()
+        if not stat.S_ISREG(before.st_mode):
             raise ValueError("Select a regular instrument file.")
-        with Path(path).open("rb") as handle:
+        # Leave the file freely replaceable during the quiet interval. Hold the
+        # writer-excluding share mode only for the bounded actual read.
+        time.sleep(2)
+        opener = _read_without_writer if wait_for_writer and os.name == "nt" else None
+        with open(path, "rb", opener=opener) as handle:
             first = os.fstat(handle.fileno())
             if not stat.S_ISREG(first.st_mode) or first.st_size > MAX_BYTES:
                 raise ValueError("Select an instrument file of at most 1 MiB.")
-            time.sleep(2)
             data = handle.read(MAX_BYTES + 1)
             last = Path(path).stat()
-            if (first.st_dev, first.st_ino, first.st_size, first.st_mtime_ns) != (
-                last.st_dev,
-                last.st_ino,
-                last.st_size,
-                last.st_mtime_ns,
-            ) or len(data) != first.st_size:
-                raise ValueError("The selected file changed during import. Retry once it is stable.")
-    except OSError:
+            if not (_file_identity(before) == _file_identity(first) == _file_identity(last)
+                    and len(data) == first.st_size):
+                raise SnapshotInProgress("The selected file changed during import. Retry once it is stable.")
+    except OSError as exc:
+        if wait_for_writer and getattr(exc, "winerror", None) in (32, 33):
+            raise SnapshotInProgress("Waiting for the upstream writer to finish.") from None
         raise ValueError("The selected instrument file is unavailable.") from None
     return data
 
@@ -313,7 +348,7 @@ def _source(conn, source_id, mode, seq):
         or source_id.upper() in _REPORT_COLUMNS
     ):
         raise ValueError("Use a short local source ID such as personal.")
-    if mode not in {"manual_snapshot", "file"}:
+    if mode not in {"manual_snapshot", "file", "ibkr_web_api"}:
         raise ValueError("Unsupported watchlist transport.")
     alias = "My IBKR Client Portal/Mobile watchlist" if source_id == "personal" else source_id
     conn.execute(
@@ -377,6 +412,8 @@ def _materialize(conn, values, old, source_id, stamp, seq):
         )
         company_id = conn.execute("SELECT id FROM companies WHERE cik=?", (cik,)).fetchone()[0]
         status = "resolved"
+    elif old and old["company_id"] and all(old[k] == values[k] for k in LISTING):
+        company_id, status = old["company_id"], old["resolution_status"]
     elif values["security_type"] in ("STK", "ADR") and (values["conid"] or key.startswith("listing:")):
         status = "identified_listing"
     instrument_id = prev_id or uid("ins")
@@ -501,10 +538,12 @@ def _identity_plan(conn, source_id, entries):
 
 def _activate(conn, snap, seq, resolved, *, confirmation=False):
     source_id, stamp = snap["source_id"], snap["observed_at"]
+    members = []
     for order, (values, old, corrected) in enumerate(resolved):
         if corrected and not confirmation:
             raise ValueError("An instrument correction requires explicit review.")
         instrument_id = _materialize(conn, values, old, source_id, stamp, seq)
+        members.append((snap["id"], order, instrument_id, values["ticker"] or values["conid"]))
         if corrected:
             updated = _row(conn, "instruments", instrument_id)
             conn.execute(
@@ -539,6 +578,19 @@ def _activate(conn, snap, seq, resolved, *, confirmation=False):
                     WHERE id=?""",
         (now(), "confirmed" if confirmation else "automatic", seq, snap["id"]),
     )
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name='exchange_listings'").fetchone():
+        from . import listing_directory
+        listing_directory.reconcile(conn, seq, stamp)
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name='accepted_members'").fetchone():
+        conn.executemany("INSERT INTO accepted_members VALUES(?,?,?,?)", members)
+        if confirmation and conn.execute("""UPDATE watched_file SET baseline_id=?,status='Accepted reviewed file'
+                WHERE source_id=? AND baseline_id IS NULL AND EXISTS
+                (SELECT 1 FROM file_observations WHERE snapshot_id=?)""",
+                (snap["id"],source_id,snap["id"])).rowcount:
+            conn.execute("UPDATE file_observations SET is_baseline=1 WHERE snapshot_id=?", (snap["id"],))
+        elif confirmation and snap["mode"] == "file":
+            conn.execute("""UPDATE watched_file SET status='Accepted reviewed file' WHERE source_id=?
+                         AND EXISTS(SELECT 1 FROM file_observations WHERE snapshot_id=?)""",(source_id,snap["id"]))
 
 
 def import_snapshot(conn, raw, *, complete, source_id="personal", mode="manual_snapshot"):
@@ -568,12 +620,12 @@ def import_file(conn, path, *, complete, source_id="personal"):
     return import_snapshot(conn, raw, complete=complete, source_id=source_id, mode="file")
 
 
-def _store_snapshot(conn, entries, source_id, mode, complete, problem, *, unavailable=False):
+def _store_snapshot(conn, entries, source_id, mode, complete, problem, *, unavailable=False, commit_seq=None):
     if type(complete) is not bool:
         raise ValueError("Declare whether this represents the complete selected list.")
     projected = json.dumps(entries, separators=(",", ":"), sort_keys=True)
     digest = None if problem else hashlib.sha256(projected.encode()).hexdigest()
-    with write(conn) as seq:
+    with (write(conn) if commit_seq is None else nullcontext(commit_seq)) as seq:
         source = _source(conn, source_id, mode, seq)
         try:
             resolved, affected, binding_hash, weakened = _identity_plan(conn, source_id, entries)
@@ -692,30 +744,56 @@ def accept_candidate(conn, snapshot_id):
         return _snapshot(conn, snapshot_id)
 
 
-_INSTRUMENTS = """SELECT i.*, c.name AS company_name,c.cik,c.identity_source
+_INSTRUMENTS = """SELECT i.*, c.name AS company_name,c.identity_source,
+                         CASE WHEN i.resolution_status<>'issuer_unverified' THEN c.cik END AS cik,
+                         (SELECT json_group_array(source_id) FROM (
+                            SELECT source_id FROM source_memberships WHERE instrument_id=i.id
+                            AND status='active' ORDER BY source_id)) AS source_ids
                   FROM instruments i LEFT JOIN companies c ON c.id=i.company_id"""
 
 
-def _with_sources(conn, row):
+def _with_sources(row):
     result = dict(row)
+    if result.get("directory_exchange"):
+        result["listing_exchange"] = result["listing_exchange"] or result["directory_exchange"]
+        result["security_type"] = result["security_type"] or result["directory_security"]
+        result["currency"] = result["currency"] or "USD"
+        result["company_name"] = result["company_name"] or result["directory_name"]
     result.pop("identity_key")
-    result["source_ids"] = [
-        r[0]
-        for r in conn.execute(
-            """SELECT source_id FROM source_memberships WHERE instrument_id=? AND status='active'
-           ORDER BY source_id""",
-            (row["id"],),
-        )
-    ]
+    result["source_ids"] = json.loads(result["source_ids"])
     return result
+
+
+def active_instruments(conn):
+    rows = conn.execute(
+        _INSTRUMENTS + """ WHERE EXISTS (SELECT 1 FROM source_memberships m
+                           WHERE m.instrument_id=i.id AND m.status='active') ORDER BY i.raw_label,i.id"""
+    )
+    return [_with_sources(row) for row in rows]
+
+
+# The legacy research store requires a subject key for every source and case.
+# A market subject has no ticker, company, provider contract or list membership.
+MARKET_SUBJECT = "market:public"
+
+
+def ensure_market_subject(conn):
+    if not conn.execute("SELECT 1 FROM instruments WHERE id=?", (MARKET_SUBJECT,)).fetchone():
+        with write(conn) as seq:
+            stamp = now()
+            conn.execute("""INSERT OR IGNORE INTO instruments
+                (id,identity_key,provider_namespace,raw_label,resolution_status,created_at,updated_at,commit_seq)
+                VALUES(?,?,'market','Market-wide events','market',?,?,?)""",
+                (MARKET_SUBJECT, MARKET_SUBJECT, stamp, stamp, seq))
+    return instrument(conn, MARKET_SUBJECT)
 
 
 def instrument(conn, instrument_id, *, active=True):
     row = conn.execute(_INSTRUMENTS + " WHERE i.id=?", (instrument_id,)).fetchone()
     if row is None:
         raise ValueError("Unknown instrument.")
-    selected = _with_sources(conn, row)
-    if active and not selected["source_ids"]:
+    selected = _with_sources(row)
+    if active and not selected["source_ids"] and instrument_id != MARKET_SUBJECT:
         raise ValueError("Instrument is outside active watchlist membership.")
     return selected
 
@@ -835,17 +913,9 @@ def universe(conn):
         sources.append(source)
         if source["last_observation_id"] != source["active_snapshot_id"]:
             candidates.append(_snapshot(conn, source["last_observation_id"]))
-    instruments = [
-        _with_sources(conn, row)
-        for row in conn.execute(
-            _INSTRUMENTS
-            + """ WHERE EXISTS (SELECT 1 FROM source_memberships sm
-                          WHERE sm.instrument_id=i.id AND sm.status='active') ORDER BY i.raw_label,i.id"""
-        )
-    ]
     return {
         "sources": sources,
-        "instruments": instruments,
+        "instruments": active_instruments(conn),
         "candidates": candidates,
         "themes": [dict(r) for r in conn.execute("SELECT * FROM themes ORDER BY name")],
         "theme_memberships": [dict(r) for r in conn.execute("SELECT * FROM theme_memberships ORDER BY id")],

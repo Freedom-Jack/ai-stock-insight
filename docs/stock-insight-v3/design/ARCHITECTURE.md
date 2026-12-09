@@ -100,9 +100,11 @@ Use a thin recording bridge rather than reimplementing each provider. It enforce
 
 The agent can inspect available capabilities and choose among them. Discovery is limited to configured/approved servers and public documentation. `tools/list` does not establish that the account can use every endpoint, that data is fresh enough, or that a result is comparable to another provider's figure. Each capability has separate discovered/configured/entitled/exercised/validated evidence. Failed access remains a gap, not an empty successful result.
 
-Some hosted agents can call native financial connectors directly. They may be used when their observed provenance is adequate for the task and they enforce the same approved read-operation scope. Broker/account/portfolio/position/order operations and vendor workspace mutations remain unavailable. If a native path cannot enforce the required scope, disable it and use a controlled recorded capability. Preserve the actual traceability: host-reported browsing is not a fabricated service receipt. A required source check needs qualifying evidence or must remain unverified.
+Some hosted agents can call native financial connectors directly. They may be used when their observed provenance is adequate for the task and they enforce the same approved read-operation scope. The watchlist research worker has no access to broker/account/portfolio/position/order operations or vendor workspace mutations. If a native path cannot enforce the required scope, disable it and use a controlled recorded capability. Preserve the actual traceability: host-reported browsing is not a fabricated service receipt. A required source check needs qualifying evidence or must remain unverified.
 
 Provider-generated event summaries are useful navigation and background. Material claims should point to the underlying release/transcript or remain attributed to the provider summary. An LLM summary is not independent confirmation of a company's disclosure.
+
+The separately scoped portfolio workflow in D18 takes a user-selected snapshot and compares proposed holdings under a common scenario. A single domain operation owns the comparison. A provider can supply several compatible inputs in one integration. An optional specialist can supply a complete standard analysis when its definitions match. See the [portfolio design, routing and worked acceptance case](PORTFOLIO_ANALYSIS.md).
 
 ## 6. Research record and memory
 
@@ -148,6 +150,8 @@ A cloud model can be used via outbound requests/WebSocket tool handling when the
 Commission the server when continuous operation is requested: stop the old scheduler, transfer a verified backup and identifiers, rebind secrets and input routes, restore and reconcile, then enable the new scheduler. At no point should two instances dispatch the same ownership domain. SQLite remains suitable for one writer on that host; PostgreSQL and shared object storage are later concurrency decisions, not prerequisites to server operation. Keep the application listener private behind the selected authenticated access route; adding internet access is a separate deployment choice.
 
 The user's IBKR Client Portal/Mobile list remains externally authoritative in either profile. A server can receive a manual instrument snapshot through its private UI or poll a verified provider adapter. It cannot assume access to a laptop-only file or broker session. Server uptime, financial-source health and watchlist freshness are separate status dimensions; broker authentication constraints do not disappear on a server.
+
+The December monitoring implementation uses the existing desktop lifecycle, SQLite workspace and delivery outbox. A public feed can produce an observation without a listing. Calendar releases, IEX anomalies and source health use the same local event-version and notification contract. Separate read-only broker scope preserves the roles of holdings and watchlist members. [Component review and verified operating limits](../../acceptance/monitoring-phase1.md#轻量架构复核)
 
 ## 10. Deliberately deferred complexity
 

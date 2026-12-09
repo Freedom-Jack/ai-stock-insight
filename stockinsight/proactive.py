@@ -9,26 +9,32 @@ from . import (
     assistant,
     delivery,
     exposure,
+    filing_passages,
     goal_schedule,
+    goal_threshold,
     goals,
+    issuer_news,
     local_model,
+    market_statements,
     methods,
     monitor,
+    monitor_research,
     sources_calendar,
     universe,
 )
 from .db import instant, is_fixture, now, uid, write
 
 GLOBAL_DAILY_LIMIT = 24
+RESEARCH_TIMEZONE = "America/New_York"
 FOCI = {
     "disclosure": "Identify what the issuer or public authority actually disclosed and what remains unknown.",
     "expectations": "Compare the reported event with dated prior expectations and comparable financial periods.",
     "exposure": "Trace supported links between the event and the watched business, including alternative mechanisms.",
 }
 EVENT_WORDS = {
-    "earnings": r"earnings|quarterly results|financial results|guidance|profit|revenue",
-    "policy": r"policy|monetary|regulat|export|interest rates|fomc|tariff",
-    "corporate": r"acqui[rs]|merger|supply chain|shareholder|investor|capital expenditure|financial community",
+    "earnings": r"earnings|quarterly results|financial results|guidance|profit|revenue|财报|业绩|营收|收入|利润|指引|季报|年报",
+    "policy": r"policy|monetary|regulat|export|interest rates|fomc|tariff|政策|货币政策|监管|出口|利率|关税|美联储|议息",
+    "corporate": r"acqui[rs]|merger|supply chain|shareholder|investor|capital expenditure|financial community|收购|并购|供应链|股东|投资者|资本开支",
 }
 
 
@@ -44,7 +50,36 @@ def _event_zone(event):
         return timezone(timedelta(hours=-12))
 
 
-def _decision(plan, e, stamp):
+def _decision(plan, e, stamp, *, previously_relevant=False):
+    rule = goal_threshold.rule(plan["objective"])
+    if rule:
+        if (e["state"] != "occurred" or e["kind"] not in {
+            "earnings_release", "financial_filing", "issuer_guidance", "guidance_update", "guidance_revision"
+        }):
+            return "suppress", "This rule requires a published financial observation.", 0, None
+    elif goal_threshold.ambiguous(plan["objective"]):
+        return "suppress", "Specify the quarterly revenue comparison and exact alert operator in the adopted goal.", 0, None
+    if e["kind"] in monitor_research.KINDS:
+        if not monitor_research.relevant(plan, e["kind"]) or not e["occurred_at"]:
+            return "suppress", "The observed monitoring event is outside this goal's topics.", 0, None
+        if not _shift(stamp, days=-2)[:10] <= e["occurred_at"][:10] <= stamp[:10]:
+            return "suppress", "The monitoring event is outside the recent discovery window.", 0, None
+        priority = 98 if e["kind"] == monitor_research.DISCLOSURE else 96
+        return "investigate", "A monitoring source has a recent change to verify.", priority, None
+    if e["kind"] in market_statements.KINDS:
+        if not market_statements.requested(plan["objective"], e["kind"]):
+            return "suppress", "This statement is outside the goal's adopted topics.", 0, None
+        if (e["state"] != "occurred" or not e["occurred_at"]
+                or not _shift(stamp, days=-7) <= e["occurred_at"] <= stamp):
+            return "suppress", "Statement outside the seven-day discovery window.", 0, None
+        return "investigate", "A primary publisher issued or revised a statement on the adopted market-wide topic.", 95, None
+    if e["supersedes"] and previously_relevant:
+        return (
+            "investigate",
+            "The source changed an event already selected for this goal. Review the revised evidence.",
+            100,
+            None,
+        )
     day = (e["scheduled_start"] or e["occurred_at"] or "")[:10]
     age = (datetime.fromisoformat(stamp).date() - datetime.fromisoformat(day).date()).days if day else None
     if e["state"] == "occurred" and (age is None or age > 7):
@@ -56,7 +91,12 @@ def _decision(plan, e, stamp):
         )
     text = (e["kind"].replace("_", " ") + " " + e["text"]).casefold()
     topics = {name for name, pattern in EVENT_WORDS.items() if re.search(pattern, text)}
+    if e["kind"] == "financial_filing":
+        # EDGAR's retained revenue cell may contain only its numeric value.
+        topics.add("earnings")
     requested = {name for name, pattern in EVENT_WORDS.items() if re.search(pattern, plan["objective"], re.I)}
+    if market_statements.requested(plan["objective"]):
+        requested.add("cryptography")
     if requested and not requested.intersection(topics):
         return (
             "suppress",
@@ -64,7 +104,7 @@ def _decision(plan, e, stamp):
             0,
             None,
         )
-    if e["supersedes"]:
+    if e["supersedes"] and topics:
         return (
             "investigate",
             "The named source revised an earlier watchlist event. Compare both editions.",
@@ -162,21 +202,70 @@ def _queue(db, plan_id, key, kind, ready, decision=None):
 
 
 def _discover(db, plan, stamp):
-    for item in goals.listings(db, plan["scope"]):
+    listings = goals.research_subjects(db, plan["scope"])
+    active_ids = {i["id"] for i in listings}
+    market_kinds = (*market_statements.KINDS, *monitor_research.MARKET_WIDE)
+    placeholders = ",".join("?" for _ in market_kinds)
+    for item in listings:
         rows = db.execute(
-            """SELECT e.*,p.text,r.id AS known FROM event_versions e
+            f"""SELECT e.*,p.text,d.title,r.id AS known,
+                EXISTS(SELECT 1 FROM goal_relevance old JOIN event_versions v ON v.id=old.event_version_id
+                       WHERE old.plan_id=? AND v.event_id=e.event_id AND v.commit_seq<e.commit_seq
+                       AND old.decision IN ('prepare','investigate','linked')) AS previously_relevant
+            FROM event_versions e
             JOIN evidence_passages p ON p.id=e.source_ref
+            JOIN documents d ON d.id=p.document_id
             LEFT JOIN goal_relevance r ON r.event_version_id=e.id AND r.plan_id=?
             WHERE e.instrument_id=? AND (r.id IS NULL OR (r.decision='later' AND r.next_check<=?))
+                 AND (e.kind NOT IN ({placeholders}) OR (p.available_at<=? AND e.instrument_id=?))
             AND NOT EXISTS(SELECT 1 FROM event_versions n WHERE n.supersedes=e.id)
-            ORDER BY e.commit_seq DESC LIMIT 64""",
-            (plan["id"], item["id"], stamp),
+            ORDER BY e.commit_seq DESC, (e.kind='material_company_disclosure') DESC LIMIT 64""",
+             (plan["id"], plan["id"], item["id"], stamp, *market_kinds, stamp, universe.MARKET_SUBJECT),
         ).fetchall()
         if not rows:
             continue
-        with write(db):
+        with write(db) as seq:
             for e in rows:
-                decision, reason, priority, when = _decision(plan, e, stamp)
+                previously_relevant = e["previously_relevant"]
+                if e["supersedes"] and e["kind"] == "issuer_announcement" and not previously_relevant:
+                    related = issuer_news.related_release_events(db, e["supersedes"])
+                    previously_relevant = any(db.execute("""
+                        SELECT 1 FROM goal_relevance r JOIN event_versions v ON v.id=r.event_version_id
+                        WHERE r.plan_id=? AND v.event_id=? AND r.decision IN ('investigate','prepare','linked')
+                    """, (plan["id"], other)).fetchone() for other in related)
+                decision, reason, priority, when = _decision(
+                    plan, e, stamp, previously_relevant=previously_relevant
+                )
+                if (e["kind"] in monitor_research.MARKET_WIDE and decision == "investigate"
+                        and monitor_research.already_dispatched(db, plan["id"], e["source_ref"])):
+                    decision, reason, priority = "suppress", "This market edition already has a case.", 0
+                if (e["kind"] == monitor_research.NEWS and decision == "investigate"
+                        and monitor_research.repeats_filing_delay(db, plan["id"], e, stamp)):
+                    decision, reason, priority = "suppress", "This filing delay already has a case for this listing.", 0
+                if (e["kind"] == monitor_research.NEWS and decision == "investigate"
+                        and monitor_research.repeats_deal_headline(db, plan["id"], e, stamp)):
+                    decision, reason, priority = "suppress", "The issuer already confirmed the end of these talks.", 0
+                if e["kind"] in market_statements.KINDS and decision == "investigate":
+                    prior = market_statements.prior_dispatch(db, plan["id"], e["source_ref"], active_ids)
+                    if prior:
+                        decision = "suppress" if prior == "complete" else "later"
+                        reason, priority = "This goal already has a case for the same market statement edition.", 0
+                        when = _shift(stamp, minutes=market_statements.INTERVAL_MINUTES) if decision == "later" else None
+                counterpart = issuer_news.associate_result(db, e, stamp, seq)
+                if counterpart and e["kind"] == "issuer_announcement":
+                    decision, reason, priority, when = (
+                        "suppress", "The headline repeats the same issuer's dated final earnings release.", 0, None
+                    )
+                elif counterpart and decision == "investigate":
+                    # A full release can arrive while a headline-only assignment is still queued.
+                    db.execute("""UPDATE goal_dispatch SET state='superseded',ended_at=?,detail='Full earnings release available'
+                        WHERE state IN ('ready','running','awaiting_assistant') AND decision_id IN (
+                        SELECT id FROM goal_relevance WHERE plan_id=? AND event_version_id=?)""",
+                        (stamp, plan["id"], counterpart))
+                    db.execute("""UPDATE assistant_jobs SET state='superseded' WHERE state IN ('pending','running')
+                        AND dispatch_id IN (SELECT d.id FROM goal_dispatch d JOIN goal_relevance r ON r.id=d.decision_id
+                        WHERE d.state='superseded' AND r.plan_id=? AND r.event_version_id=?)""",
+                        (plan["id"], counterpart))
                 ident = e["known"] or uid("relevance")
                 if e["known"]:
                     db.execute(
@@ -211,6 +300,8 @@ def _discover(db, plan, stamp):
                                AND event_id=? AND method_id IN (SELECT id FROM method_reports WHERE event_version_id<>?)""",
                                (e["event_id"],e["id"]))
                 if decision in ("investigate", "prepare"):
+                    if e["kind"] in market_statements.KINDS:
+                        market_statements.notify_observation(db, e, stamp)
                     _queue(
                         db,
                         plan["id"],
@@ -253,6 +344,8 @@ def _discover(db, plan, stamp):
 
 
 def _linked(db, plan, stamp):
+    if goal_threshold.rule(plan["objective"]) or goal_threshold.ambiguous(plan["objective"]):
+        return  # These conditions apply to the selected issuer's own financial observations.
     watched = {i["id"]: i for i in goals.listings(db, plan["scope"])}
     for subject, item in watched.items():
         rows = db.execute(
@@ -381,28 +474,50 @@ def _deadlines(db, plan, stamp):
             db.execute("UPDATE goal_deadlines SET report_id=? WHERE id=?", (work, d["id"]))
 
 
+def _candidates(db,stamp,*,only_ready=True):
+    _, next_reset = _budget_window(stamp)
+    rows=db.execute("""WITH promises AS (
+        SELECT plan_id,min(due_at) AS deadline FROM goal_deadlines
+        WHERE state IN ('pending','started') AND due_at>=? GROUP BY plan_id)
+        SELECT d.*,p.goal_id,p.objective,p.scope,p.daily_limit,p.timezone,p.intent,
+            r.event_version_id,r.instrument_id,r.priority,r.reason,r.decision,t.deadline
+        FROM goal_dispatch d JOIN goal_plans p ON p.id=d.plan_id LEFT JOIN goal_relevance r ON r.id=d.decision_id
+        LEFT JOIN promises t ON t.plan_id=p.id WHERE p.ended_at IS NULL AND d.state='ready' AND (?=0 OR d.ready_at<=?)
+        ORDER BY (d.ready_at>?), (d.decision_id IS NULL) DESC,
+            CASE WHEN t.deadline<? THEN t.deadline ELSE '9999' END,
+            r.priority DESC,t.deadline IS NULL,t.deadline,d.ready_at,d.rowid""",(stamp,int(only_ready),stamp,stamp,next_reset)).fetchall()
+    # Scheduled promises and deterministic checks of held operands use no investigation slot.
+    return sorted(rows,key=lambda w:(w["ready_at"]>stamp,w["ready_at"] if w["ready_at"]>stamp else "",
+                                      0 if not w["decision_id"] else 1 if goal_threshold.rule(w["objective"]) else 2))
+
+
+def _choice_reason(work,stamp):
+    _, next_reset = _budget_window(stamp)
+    before_reset=work["deadline"] and work["deadline"]<next_reset
+    why=(f"The agreed {work['intent'].replace('_',' ')} time is {work['deadline']} before the next daily allowance."
+         if before_reset else "Eligible work is ordered by its relevance to the adopted instruction and its ready time.")
+    return why+" "+(work["reason"] or "Prepare the requested coverage report.")
+
+
 def _claim(db, stamp):
-    midnight = stamp[:10]
+    _, next_reset = _budget_window(stamp)
+    # Older versions deferred exhausted goals to UTC midnight. Recheck those
+    # persisted decisions under the local allowance before reclaiming them.
+    legacy_wait = "state='ready' AND detail='Daily research budget reached' AND substr(ready_at,12,8)='00:00:00'"
     if not db.execute(
-        """SELECT 1 FROM goal_dispatch WHERE
-           (state='ready' AND ready_at<=?) OR (state='running' AND lease_until<=?) LIMIT 1""",
+        f"""SELECT 1 FROM goal_dispatch WHERE
+           (state='ready' AND ready_at<=?) OR (state='running' AND lease_until<=?) OR ({legacy_wait}) LIMIT 1""",
         (stamp, stamp),
     ).fetchone():
         return None
     with write(db):
+        db.execute(f"UPDATE goal_dispatch SET ready_at=? WHERE {legacy_wait} AND ready_at>?", (stamp, stamp))
         db.execute(
             """UPDATE goal_dispatch SET state=CASE WHEN attempts>=3 THEN 'failed' ELSE 'ready' END,
                       detail='Worker lease expired' WHERE state='running' AND lease_until<=?""",
             (stamp,),
         )
-        candidates = db.execute(
-            """SELECT d.*,p.goal_id,p.objective,p.scope,p.daily_limit,
-            r.event_version_id,r.instrument_id,r.priority,r.reason,r.decision FROM goal_dispatch d JOIN goal_plans p ON p.id=d.plan_id
-            LEFT JOIN goal_relevance r ON r.id=d.decision_id
-            WHERE p.ended_at IS NULL AND d.state='ready' AND d.ready_at<=?
-            ORDER BY (d.decision_id IS NULL) DESC, r.priority DESC, d.ready_at,d.rowid LIMIT 200""",
-            (stamp,),
-        ).fetchall()
+        candidates = _candidates(db,stamp)
         for work in candidates:
             if work["decision_id"]:
                 if not _eligible_work(db, work, stamp):
@@ -411,15 +526,12 @@ def _claim(db, stamp):
                         (stamp, work["id"]),
                     )
                     continue
-                used, personal = db.execute(
-                    """SELECT count(*),coalesce(sum(p.goal_id=?),0) FROM goal_runtime_usage u
-                    JOIN goal_dispatch d ON d.id=u.dispatch_id JOIN goal_plans p ON p.id=d.plan_id WHERE u.started_at>=?""",
-                    (work["goal_id"], midnight),
-                ).fetchone()
-                if used >= GLOBAL_DAILY_LIMIT or personal >= work["daily_limit"]:
+            investigate=bool(work["decision_id"] and not goal_threshold.rule(work["objective"]))
+            if investigate:
+                if not budget_available(db,work["goal_id"],work["daily_limit"],stamp):
                     db.execute(
                         "UPDATE goal_dispatch SET ready_at=?,detail='Daily research budget reached' WHERE id=?",
-                        (_shift(midnight + "T00:00:00Z", days=1), work["id"]),
+                        (next_reset, work["id"]),
                     )
                     continue
             lease = uid("lease")
@@ -434,7 +546,11 @@ def _claim(db, stamp):
                               WHERE report_id=? AND state='pending'""",
                     (stamp, work["id"]),
                 )
-            if work["decision_id"]:
+            if investigate:
+                db.execute("INSERT INTO goal_investigation_choices VALUES(?,?,?,?,?)",
+                    (work["id"],work["attempts"]+1,_choice_reason(work,stamp),
+                     sum(1 for w in candidates if w["id"]!=work["id"] and w["decision_id"] and
+                         not goal_threshold.rule(w["objective"]) and _eligible_work(db,w,stamp)),work["deadline"]))
                 db.execute(
                     "INSERT INTO goal_runtime_usage VALUES(?,?,?,?)",
                     (
@@ -449,8 +565,24 @@ def _claim(db, stamp):
     return None
 
 
+def _budget_window(stamp):
+    zone = goal_schedule.zone(RESEARCH_TIMEZONE)
+    day = datetime.fromisoformat(stamp).astimezone(zone).date()
+    start = goal_schedule.civil(day, "00:00", zone)
+    end = goal_schedule.civil(day + timedelta(days=1), "00:00", zone)
+    return instant(start.isoformat()), instant(end.isoformat())
+
+
+def budget_available(db,goal,limit,stamp):
+    day_start, _ = _budget_window(stamp)
+    used,personal=db.execute("""SELECT count(*),coalesce(sum(p.goal_id=?),0) FROM goal_runtime_usage u
+        JOIN goal_dispatch d ON d.id=u.dispatch_id JOIN goal_plans p ON p.id=d.plan_id
+        WHERE u.started_at BETWEEN ? AND ?""",(goal,day_start,stamp)).fetchone()
+    return used<GLOBAL_DAILY_LIMIT and personal<limit
+
+
 def _eligible_work(db, work, stamp):
-    if work["instrument_id"] not in {i["id"] for i in goals.listings(db, work["scope"])}:
+    if work["instrument_id"] not in {i["id"] for i in goals.research_subjects(db, work["scope"])}:
         return False
     event = db.execute(
         """SELECT v.* FROM event_versions v WHERE v.id=? AND NOT EXISTS
@@ -464,6 +596,103 @@ def _eligible_work(db, work, stamp):
     if work["kind"] == "event" and event["state"] == "occurred" and not event["supersedes"]:
         return bool(event["occurred_at"] and event["occurred_at"][:10] >= _shift(stamp, days=-7)[:10])
     return True
+
+
+def activity(db,stamp):
+    """Explain the same choices the foreground worker can actually claim, without dispatching them."""
+    day_start, reset = _budget_window(stamp)
+    counts={r["goal_id"]:r["used"] for r in db.execute("""SELECT p.goal_id,count(*) AS used FROM goal_runtime_usage u
+        JOIN goal_dispatch d ON d.id=u.dispatch_id JOIN goal_plans p ON p.id=d.plan_id
+        WHERE u.started_at BETWEEN ? AND ? GROUP BY p.goal_id""",(day_start,stamp))}
+    used=sum(counts.values())
+    pending=[]
+    reserved={}
+    available=max(0,GLOBAL_DAILY_LIMIT-used)
+    for w in _candidates(db,stamp,only_ready=False):
+        if not w["decision_id"] or not _eligible_work(db,w,stamp):
+            continue
+        if goal_threshold.rule(w["objective"]):
+            pending.append(dict(action="Check saved figures",objective=w["objective"],url="/events/"+w["event_version_id"],
+                reason="Evaluate the adopted condition against retained filing cells. This uses no investigation slot.",
+                next_at=w["ready_at"] if w["ready_at"]>stamp else None))
+            continue
+        exhausted=w["ready_at"]<reset and (available<=0 or counts.get(w["goal_id"],0)+reserved.get(w["goal_id"],0)>=w["daily_limit"])
+        wait=max(reset if exhausted else stamp,w["ready_at"])
+        action="Wait" if wait>stamp else "Next investigation" if not reserved else "Queued investigation"
+        if wait==stamp:
+            reserved[w["goal_id"]]=reserved.get(w["goal_id"],0)+1
+            available-=1
+        reason=("Wait for the scheduled window to end and a source confirming the outcome."
+                if w["kind"]=="followthrough" and w["ready_at"]>stamp else _choice_reason(w,stamp))
+        pending.append(dict(action=action,objective=w["objective"],url="/events/"+w["event_version_id"],
+            reason=("The remaining daily slots are used or assigned to earlier work. " if exhausted or w["detail"]=="Daily research budget reached" else "")+reason,
+            next_at=wait if wait>stamp else None))
+    running=[dict(r) for r in db.execute("""SELECT p.objective,d.state,r.event_version_id FROM goal_dispatch d
+        JOIN goal_plans p ON p.id=d.plan_id JOIN goal_relevance r ON r.id=d.decision_id
+        WHERE p.ended_at IS NULL AND d.state IN ('running','awaiting_assistant') ORDER BY d.rowid""")]
+    choices=[dict(r) for r in db.execute("""SELECT p.objective,d.id,d.state,u.started_at,u.engine,c.reason,c.competing,
+        r.event_version_id,ge.edition,e.question FROM goal_runtime_usage u JOIN goal_dispatch d ON d.id=u.dispatch_id
+        JOIN goal_plans p ON p.id=d.plan_id JOIN goal_relevance r ON r.id=d.decision_id
+        LEFT JOIN goal_investigation_choices c ON c.dispatch=d.id AND c.attempt=u.attempt
+        LEFT JOIN goal_reading_editions ge ON ge.dispatch=d.id LEFT JOIN question_editions e ON e.edition=ge.edition
+        WHERE u.started_at<=? ORDER BY u.started_at DESC,u.rowid DESC LIMIT 5""",(stamp,))]
+    waiting=[dict(r) for r in db.execute("""SELECT p.objective,r.reason,r.next_check,r.event_version_id,r.decision
+        FROM goal_relevance r JOIN goal_plans p ON p.id=r.plan_id WHERE p.ended_at IS NULL
+        AND r.observed_at<=? AND r.decision IN ('suppress','later') AND NOT EXISTS (
+        SELECT 1 FROM event_versions e WHERE e.supersedes=r.event_version_id)
+        ORDER BY (r.decision='later') DESC,r.observed_at DESC,r.rowid DESC LIMIT 10""",(stamp,))]
+    sources=[dict(r) for r in db.execute("""WITH receipts AS (
+        SELECT sc.instrument_id,sc.provider,sc.finished_at,sc.status,sc.retry_at,sc.rowid AS ordering FROM source_checks sc WHERE sc.finished_at<=?
+        UNION ALL SELECT s.instrument_id,s.provider,o.finished_at,CASE o.status WHEN 'completed' THEN 'ok' ELSE o.status END,
+        sc.retry_at,o.rowid FROM monitor_occurrences o JOIN monitor_schedules s ON s.id=o.schedule_id
+        LEFT JOIN source_checks sc ON sc.id=o.source_check_id WHERE o.status IN ('completed','failed','missed')
+        AND s.superseded_at IS NULL AND o.finished_at<=?),
+        last_check AS (SELECT *,row_number() OVER(PARTITION BY instrument_id,provider ORDER BY finished_at DESC,ordering DESC) AS n FROM receipts)
+        SELECT l.provider,l.status,l.finished_at,i.ticker,l.retry_at FROM last_check l JOIN instruments i ON i.id=l.instrument_id WHERE l.n=1 AND l.status<>'ok'
+        AND EXISTS (SELECT 1 FROM source_memberships m WHERE m.instrument_id=i.id AND m.status='active')
+        ORDER BY l.finished_at DESC""",(stamp,stamp))]
+    local=[dict(r) for r in db.execute("""SELECT p.objective,d.ended_at,json_extract(d.body,'$.summary') AS summary,
+        json_extract(d.body,'$.threshold.matched') AS matched,ge.edition,e.question
+        FROM goal_dispatch d JOIN goal_plans p ON p.id=d.plan_id JOIN goal_reading_editions ge ON ge.dispatch=d.id
+        JOIN question_editions e ON e.edition=ge.edition WHERE d.state='complete' AND d.ended_at<=?
+        AND p.ended_at IS NULL AND json_type(d.body,'$.threshold')='object'
+        ORDER BY d.ended_at DESC,d.rowid DESC LIMIT 5""",(stamp,))]
+    missed=[dict(r) for r in db.execute("""SELECT p.objective,g.due_at,g.finished_at,p.timezone FROM goal_deadlines g
+        JOIN goal_plans p ON p.id=g.plan_id WHERE g.state='missed' AND g.due_at BETWEEN ? AND ?
+        ORDER BY g.due_at DESC LIMIT 10""",(_shift(stamp,days=-7),stamp))]
+    return dict(used=used,limit=GLOBAL_DAILY_LIMIT,reset=reset,pending=pending,running=running,choices=choices,
+                waiting=waiting,sources=sources,local=local,missed=missed)
+
+
+def _pending_research(db, plan, stamp):
+    """Summarize unfinished commissioned event work at this goal's existing reporting deadline."""
+    allowed = {item["id"] for item in goals.research_subjects(db, plan["scope"])}
+    ids = []
+    citation = None
+    for job in db.execute("""
+        SELECT j.*,v.source_ref,v.id AS event_version,v.instrument_id AS event_listing
+        FROM assistant_jobs j JOIN goal_dispatch d ON d.id=j.id
+        JOIN method_reports m ON m.id=j.method_id JOIN event_versions v ON v.id=m.event_version_id
+        WHERE d.plan_id=? AND d.state='awaiting_assistant' AND j.state IN ('pending','running')
+        AND j.created_at<=? AND NOT EXISTS(SELECT 1 FROM event_versions n WHERE n.supersedes=v.id)
+        ORDER BY j.created_at,j.id
+    """, (plan["id"], stamp)):
+        if job["instrument_id"] not in allowed:
+            continue
+        if job["event_listing"] != job["instrument_id"] and not exposure.for_event(
+            db, job["instrument_id"], job["event_version"]
+        ):
+            continue
+        ids.append(job["id"])
+        if citation is None:
+            try:
+                citation = assistant._passage(db, job, job["source_ref"])
+            except ValueError:
+                continue  # The queue still exists if its frozen source is no longer available.
+    return {
+        "count": len(ids),
+        "signature": hashlib.sha256(json.dumps(ids).encode()).hexdigest() if ids else "",
+    }, citation
 
 
 def _run(db, work, stamp):
@@ -517,7 +746,7 @@ def _run(db, work, stamp):
             work["event_version_id"],
             goal_id=work["goal_id"],
             instrument_id=work["instrument_id"],
-            objective=task[:3000],
+            objective=work["objective"],
             focus=focus,
             request_key=work["id"],
         )
@@ -562,64 +791,130 @@ def _run(db, work, stamp):
             (work["plan_id"], since, stamp),
         ).fetchall()
         ok = sum(c["state"] == "ok" for c in checked)
+        queue, citation = _pending_research(db, plan, stamp)
         body = {
             "title": "Recovery update" if work["kind"] == "recovery" else "Scheduled research update",
             "summary": f"{len(records)} completed event investigations in the coverage interval. {ok} of {len(checked)} required source checks have a successful receipt.",
             "coverage": checked,
             "interval": [since, stamp],
             "reports": [{"id": r["id"], "title": json.loads(r["body"])["title"]} for r in records],
-            "status": "complete" if checked and ok == len(checked) else "partial",
+            "status": "complete" if checked and ok == len(checked) and not queue["count"] else "partial",
             "missed": sum(d["state"] == "missed" for d in deadlines),
+            "research_queue": queue,
             "gaps": [],
             "next_observations": [],
         }
+        if queue["count"]:
+            gap = f"{queue['count']} event investigation(s) still await an accepted result from the connected assistant."
+            body["summary"] += " " + gap
+            body["gaps"].append(gap)
+            body["next_observations"].append("Check the existing scheduled worker and pending jobs in monitor_health.")
+            if citation:
+                body["citations"] = [citation]
+    from . import guidance
+    body["guidance"] = guidance.interpret(
+        work["objective"],
+        origin="standing_goal",
+        method_version=result["method"] if work["decision_id"] else "scheduled_coverage.v1",
+        goal_ref=work["plan_id"],
+    )
     return body, method_id, runtime, prior
 
 
-def _notify(db, work, finished):
-    group = work["id"]
-    if work["decision_id"]:
-        common = db.execute(
-            """SELECT c.origin_group,c.subject,c.signature FROM event_versions e JOIN calendar_reports c
-            ON c.source_ref=e.source_ref WHERE e.id=? AND c.provider IN ('fed_calendar','bls_calendar')""",
-            (work["event_version_id"],),
-        ).fetchone()
-        if common:
-            group = hashlib.sha256(json.dumps([work["plan_id"], work["kind"], *common]).encode()).hexdigest()
-    first = db.execute(
-        "SELECT notice_id FROM goal_report_delivery WHERE group_key=? LIMIT 1", (group,)
+def notify_report(db, dispatch_id, finished, *, key, title, message):
+    """Link an accepted report to the first notice for the same shared calendar edition."""
+    group = dispatch_id
+    first = None
+    common = db.execute(
+        """SELECT d.plan_id,d.kind,c.origin_group,c.subject,c.signature FROM goal_dispatch d
+        JOIN goal_relevance r ON r.id=d.decision_id JOIN event_versions e ON e.id=r.event_version_id
+        JOIN calendar_reports c ON c.source_ref=e.source_ref
+        WHERE d.id=? AND c.provider IN ('fed_calendar','bls_calendar')""", (dispatch_id,),
     ).fetchone()
+    if common:
+        group = hashlib.sha256(json.dumps(list(common)).encode()).hexdigest()
+        # Older connected-assistant reports used a per-dispatch group key.
+        first = db.execute(
+            """SELECT g.notice_id FROM goal_report_delivery g JOIN goal_dispatch d ON d.id=g.report_id
+            JOIN goal_relevance r ON r.id=d.decision_id JOIN event_versions e ON e.id=r.event_version_id
+            JOIN calendar_reports c ON c.source_ref=e.source_ref
+            WHERE d.plan_id=? AND d.kind=? AND c.origin_group=? AND c.subject=? AND c.signature=?
+              AND c.provider IN ('fed_calendar','bls_calendar') ORDER BY g.rowid LIMIT 1""", tuple(common),
+        ).fetchone()
     notice = (
         first[0]
         if first
         else delivery.enqueue(
             db,
-            key="goal:" + work["id"],
-            title=(assistant.profile(db)["label"]+" · research update") if assistant.profile(db)["replay_clock"] else "Stock Insight research update",
-            message="A research report is ready in your private desk.",
-            report_path="/goals/reports/" + work["id"],
+            key=key,
+            title=title,
+            message=message,
+            report_path="/goals/reports/" + dispatch_id,
             at=finished,
         )
     )
-    db.execute("INSERT INTO goal_report_delivery VALUES(?,?,?)", (work["id"], notice, group))
+    db.execute("INSERT INTO goal_report_delivery VALUES(?,?,?)", (dispatch_id, notice, group))
+
+
+def operational_receipts(db):
+    """Aggregate local stage timestamps without returning private reports or callback addresses."""
+    return {
+        "local_schedule": dict(db.execute(f"""
+            SELECT (SELECT min(o.scheduled_at) FROM monitor_occurrences o JOIN ({monitor.ACTIVE_SCHEDULES}) s
+                    ON s.id=o.schedule_id WHERE o.status='pending')
+                   AS next_source_due,
+                   (SELECT min(d.due_at) FROM goal_deadlines d JOIN goal_plans p ON p.id=d.plan_id
+                    WHERE p.ended_at IS NULL AND d.state='pending') AS next_goal_due,
+                   (SELECT max(finished_at) FROM monitor_occurrences WHERE status='completed') AS last_source_completed
+        """).fetchone()),
+        "research": dict(db.execute("""
+            SELECT min(CASE WHEN state='pending' THEN created_at END) AS oldest_pending,
+                   max(started_at) AS last_claim, max(accepted_at) AS last_acceptance FROM assistant_jobs
+        """).fetchone()),
+        "delivery": dict(db.execute("""
+            SELECT (SELECT enabled FROM delivery_settings) AS enabled,
+                   count(CASE WHEN state='pending' THEN 1 END) AS pending_count,
+                   count(CASE WHEN state='uncertain' THEN 1 END) AS uncertain_count,
+                   max(created_at) AS last_queued,
+                   (SELECT max(started_at) FROM delivery_attempts) AS last_attempt,
+                   max(accepted_at) AS last_channel_acceptance, max(shown_at) AS last_shown
+            FROM delivery_notices
+        """).fetchone()),
+        "platform_schedule_receipt": "unknown",
+        "channel_read_receipt": "unknown",
+    }
 
 
 def tick(db, *, at=None):
+    from . import backup, customer_research, selection_reviews
+    if backup.inspecting(db):
+        return None
     stamp = instant(at or now())
+    peer_work=selection_reviews.tick(db,at=stamp)
     plans = goals.active(db)
     goals.reconcile_sources(db, plans, stamp)
+    if plans:
+        live = at is None and not is_fixture(db)
+        monitor_research.publish(db, plans, stamp, read_filing=filing_passages.other_events if live else None)
+        if live:
+            stamp = now()  # Include the just-received primary document in the research cutoff.
     for plan in plans:
-        _discover(db, plan, stamp)
-        _linked(db, plan, stamp)
+        if not customer_research.requested(plan["objective"]):
+            _discover(db, plan, stamp)
+            _linked(db, plan, stamp)
         _deadlines(db, plan, stamp)
     work = _claim(db, stamp)
     if not work:
-        return None
+        return peer_work
+    rule = goal_threshold.rule(work["objective"]) if work["decision_id"] else None
     try:
-        if work["decision_id"] and assistant.profile(db)["enabled"] and assistant.can_research(db, work["event_version_id"]):
-            assistant.enqueue(db, work, stamp)
+        if rule:
+            body, method_id, runtime, prior = None, None, {"mode": "local_source_tools"}, []
+        elif work["decision_id"] and assistant.profile(db)["enabled"] and assistant.can_research(db, work["event_version_id"]):
+            assistant.enqueue(db, work, stamp, clock=(lambda: stamp) if at is not None else now)
             return work["id"]
-        body, method_id, runtime, prior = _run(db, work, stamp)
+        else:
+            body, method_id, runtime, prior = _run(db, work, stamp)
     except (ValueError, OSError) as exc:
         with write(db):
             db.execute(
@@ -642,6 +937,9 @@ def tick(db, *, at=None):
                 (finished, work["id"], work["lease_id"]),
             )
             return work["id"]
+        if rule:
+            body = goal_threshold.report(db, work, rule, finished)
+            finished = instant(at or now())
         changed = db.execute(
             """UPDATE goal_dispatch SET state='complete',ended_at=?,method_report=?,body=?,runtime=?
             WHERE id=? AND state='running' AND lease_id=? AND lease_until>? AND EXISTS(
@@ -658,6 +956,9 @@ def tick(db, *, at=None):
             ),
         ).rowcount
         if changed:
+            if work["decision_id"] and not rule and runtime.get("mode"):
+                db.execute("UPDATE goal_runtime_usage SET engine=? WHERE dispatch_id=? AND attempt=?",
+                    (runtime["mode"],work["id"],work["attempts"]+1))
             for f in prior:
                 db.execute("INSERT INTO goal_context_reads VALUES(?,?)", (work["id"], f["id"]))
             for question in body["next_observations"]:
@@ -677,5 +978,12 @@ def tick(db, *, at=None):
                 finished_at=? WHERE report_id=?""",
                 (finished, finished, work["id"]),
             )
-            _notify(db, work, finished)
+            from .question_sources import from_goal
+            edition = from_goal(db, work["id"])
+            if db.execute("SELECT attention FROM question_editions WHERE edition=?", (edition,)).fetchone()[0] != "quiet":
+                profile = assistant.profile(db)
+                title = profile["label"] + " · research update" if profile["replay_clock"] else "Stock Insight research update"
+                message = body["summary"] if rule else "A research report is ready in your private desk."
+                notify_report(db, work["id"], finished, key="goal:" + work["id"], title=title,
+                              message=message)
     return work["id"]

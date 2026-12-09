@@ -30,24 +30,28 @@ def _time(field, default_zone):
     return instant(first.isoformat()), "instant", zone.key
 
 
-def rows(raw, received):
+def event_fields(raw):
+    """Unfold the supported non-recurring agency calendars and extract VEVENT fields."""
     unfolded = re.sub(r"\r?\n[ \t]", "", raw)
-    if not unfolded.startswith("BEGIN:VCALENDAR") or "END:VCALENDAR" not in unfolded:
-        raise ValueError("Invalid BLS calendar container.")
+    if not unfolded.startswith("BEGIN:VCALENDAR") or not unfolded.rstrip().endswith("END:VCALENDAR"):
+        raise ValueError("Invalid agency calendar container.")
     timezone_line = re.search(r"^X-WR-TIMEZONE:([^\r\n]+)", unfolded, re.MULTILINE)
     default_zone = timezone_line[1] if timezone_line else None
-    entries = {}
     records = re.findall(r"^BEGIN:VEVENT\r?\n(.*?)^END:VEVENT\s*$", unfolded, re.DOTALL | re.MULTILINE)
-    if len(records) > 1500:
-        raise ValueError("BLS calendar exceeds the bounded release count.")
+    if (len(records) > 1500 or len(records) != unfolded.count("BEGIN:VEVENT")
+            or len(records) != unfolded.count("END:VEVENT")):
+        raise ValueError("Incomplete or oversized agency calendar.")
     for record in records:
         fields = {}
+        record = re.sub(r"^BEGIN:VALARM\r?\n.*?^END:VALARM\s*$", "", record, flags=re.DOTALL | re.MULTILINE)
         for line in record.splitlines():
             head, sep, value = line.partition(":")
             if not sep:
                 continue
             key, *params = head.split(";")
-            if key not in ("SUMMARY", "UID", "DTSTART", "DTEND", "STATUS", "SEQUENCE"):
+            if key in ("RRULE", "RECURRENCE-ID", "RDATE", "EXDATE"):
+                raise ValueError("Unsupported recurring agency calendar entry.")
+            if key not in ("SUMMARY", "UID", "DTSTART", "DTEND", "STATUS", "SEQUENCE", "LAST-MODIFIED", "URL"):
                 continue
             if key in fields:
                 raise ValueError("Duplicate calendar field.")
@@ -55,6 +59,12 @@ def rows(raw, received):
                 {k: v.strip('"') for param in params for k, eq, v in [param.partition("=")] if eq},
                 value,
             )
+        yield fields, default_zone
+
+
+def rows(raw, received):
+    entries = {}
+    for fields, default_zone in event_fields(raw):
         summary = fields.get("SUMMARY", ({}, ""))[1]
         match = re.fullmatch(
             r"(Consumer Price Index|Employment Situation)\s+(?:for\s+)?([A-Za-z]+)\s+(20\d{2})",

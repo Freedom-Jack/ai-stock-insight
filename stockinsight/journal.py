@@ -1,6 +1,7 @@
 """Private user-authored notes, review conditions and queued follow-up questions."""
 
 import re
+from contextlib import nullcontext
 from datetime import date
 
 from . import research, universe, workspace
@@ -56,13 +57,13 @@ def _scope(conn, scope, *, active=True):
     raise ValueError("Choose a saved case or a watched listing.")
 
 
-def _new_entry(conn, command, data):
+def _new_entry(conn, command, data, *, _commit_seq=None):
     key = data.get("key")
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", key):
         raise ValueError("Missing journal request key.")
     request_key = command + ":" + key
     body = _text(data.get("body"), "entry", 3000)
-    with write(conn) as seq:
+    with (write(conn) if _commit_seq is None else nullcontext(_commit_seq)) as seq:
         previous = conn.execute(
             "SELECT * FROM journal_entries WHERE request_key=?", (request_key,)
         ).fetchone()

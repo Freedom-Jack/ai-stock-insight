@@ -1,0 +1,883 @@
+{
+  "original_preregistration_sha256": "e255f3c4ca86871bc4eaafd8d9237328aa5c750695b6958490c710bd92382e87",
+  "extra_same_day_probe": {
+    "scope": "Supplemental paired timing probe after the original protocol. It refines the existing AVGO / VMware pre- and post-adoption controls.",
+    "upstream": "The CMA's separately dated clearance announcement has first_published_at 2023-08-21T11:00:11+01:00 = 10:00:11 UTC. The case has a summary publication at 10:00:17Z, then a full report at 11:59:52Z. The case closed_date is 2023-08-21. A date-only calendar field alone cannot establish whether a previously adopted obligation was fulfilled.",
+    "early_adopted": "2023-08-21T06:00:00Z",
+    "late_adopted": "2023-08-21T10:15:00Z",
+    "case_seen": "2023-08-21T13:00:00Z",
+    "expected_early": "One notification of UK clearance, zero completion. The UK decision was first publicly announced more than four hours after adoption.",
+    "expected_late": "Zero new decision or closing notices. The public clearance announcement preceded adoption even though the local copy arrives later.",
+    "case": "https://www.gov.uk/cma-cases/broadcom-slash-vmware-merger-inquiry",
+    "decisive_original": "https://www.gov.uk/government/news/cma-clears-broadcom-s-deal-to-buy-vmware"
+  },
+  "same_day_prereg_sha256": "3ace5cffa2d76cda31fa10d4b13af53f7a5f7be05a2ff7418b83703e6499674c",
+  "private_accounts_used": false,
+  "worker_delivery_attempts_in_sequence": 0,
+  "diff_issuer_negative": {
+    "date": "2026-12-01 America/New_York",
+    "derived_from_download": "actual AMD IR RSS SHA-256 7b9bb661cb9c2fe26a4229c2f7eb361f23651d608c0b17f15f2853adf53abcc9",
+    "negative_control": "In a workspace with a still-open mandate about Xilinx, a genuine AMD completion for an entirely different acquisition must not fulfil the Xilinx condition. The feed contains a real proposal and completion for World Labs at different dates.",
+    "originals": [
+      "https://ir.amd.com/news-events/press-releases/detail/1299/amd-to-acquire-world-labs-to-advance-the-future-of-ai-compute",
+      "https://ir.amd.com/news-events/press-releases/detail/1306/amd-completes-acquisition-of-world-labs"
+    ],
+    "expected_new_xilinx_obligations": 0
+  },
+  "baseline": {
+    "sources": {
+      "ADBE": {
+        "sources": [
+          "external"
+        ],
+        "cik": "0000796343",
+        "scheduled": [
+          "fed_calendar",
+          "sec",
+          "sec_filing",
+          "sec_index"
+        ],
+        "direct_cma_request": "unsupported",
+        "saved_events": 0
+      },
+      "AMD": {
+        "sources": [
+          "external"
+        ],
+        "cik": "0000002488",
+        "scheduled": [
+          "fed_calendar",
+          "sec",
+          "sec_filing",
+          "sec_index"
+        ],
+        "direct_cma_request": "unsupported",
+        "saved_events": 0
+      },
+      "AVGO": {
+        "sources": [
+          "external",
+          "shared"
+        ],
+        "cik": "0001730168",
+        "scheduled": [
+          "fed_calendar",
+          "sec",
+          "sec_filing",
+          "sec_index"
+        ],
+        "direct_cma_request": "unsupported",
+        "saved_events": 0
+      },
+      "ON": {
+        "sources": [
+          "external"
+        ],
+        "cik": "0001097864",
+        "scheduled": [
+          "fed_calendar",
+          "sec",
+          "sec_filing",
+          "sec_index"
+        ],
+        "direct_cma_request": "unsupported",
+        "saved_events": 0
+      },
+      "ZZB": {
+        "sources": [
+          "external"
+        ],
+        "cik": "0001999901",
+        "scheduled": [
+          "fed_calendar",
+          "sec",
+          "sec_filing",
+          "sec_index"
+        ],
+        "direct_cma_request": "unsupported",
+        "saved_events": 0
+      }
+    },
+    "gov_and_amd_requests": []
+  },
+  "sequence": {
+    "proposal": {
+      "status": {
+        "status": "ok",
+        "message": "1 AMD official releases; 1 matched archive originals checked.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "edition_count": 2,
+      "summary": "A definitive UK decision is outstanding. Closing still needs an explicit issuer confirmation.",
+      "citation_urls": [
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader"
+      ],
+      "revenue_gap": true
+    },
+    "uk": {
+      "status": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 1 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": false,
+        "uk_clearance": true
+      },
+      "edition_count": 4,
+      "summary": "CMA has recorded UK clearance. Closing still needs an explicit issuer confirmation.",
+      "citation_urls": [
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "full": {
+      "status": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 1 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": false,
+        "uk_clearance": true
+      },
+      "edition_count": 5,
+      "summary": "CMA has recorded UK clearance. Closing still needs an explicit issuer confirmation.",
+      "citation_urls": [
+        "https://assets.publishing.service.gov.uk/media/60f14ee5e90e0764d0ab7d45/AMD.Xilinx_Decision_160721_.pdf",
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "correction": {
+      "status": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 1 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": false,
+        "uk_clearance": true
+      },
+      "edition_count": 7,
+      "summary": "CMA has recorded UK clearance. Closing still needs an explicit issuer confirmation.",
+      "citation_urls": [
+        "https://assets.publishing.service.gov.uk/media/60f14ee5e90e0764d0ab7d45/AMD.Xilinx_Decision_160721_.pdf",
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "closing": {
+      "status": {
+        "status": "ok",
+        "message": "2 AMD official releases; 1 matched archive originals checked.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": true,
+        "uk_clearance": true
+      },
+      "edition_count": 8,
+      "summary": "CMA has recorded UK clearance. The issuer has confirmed closing.",
+      "citation_urls": [
+        "https://assets.publishing.service.gov.uk/media/60f14ee5e90e0764d0ab7d45/AMD.Xilinx_Decision_160721_.pdf",
+        "https://ir.amd.com/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx",
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "repeat": {
+      "status": {
+        "status": "ok",
+        "message": "2 AMD official releases; 0 matched archive originals checked.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": true,
+        "uk_clearance": true
+      },
+      "edition_count": 8,
+      "summary": "CMA has recorded UK clearance. The issuer has confirmed closing.",
+      "citation_urls": [
+        "https://assets.publishing.service.gov.uk/media/60f14ee5e90e0764d0ab7d45/AMD.Xilinx_Decision_160721_.pdf",
+        "https://ir.amd.com/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx",
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "provisional": {
+      "status": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 2 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "edition_count": 3,
+      "summary": "A definitive UK decision is outstanding. Closing still needs an explicit issuer confirmation.",
+      "citation_urls": [
+        "https://www.gov.uk/cma-cases/broadcom-slash-vmware-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "holdout_final": {
+      "status": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 2 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "edition_count": 19,
+      "summary": "CMA has recorded UK clearance. Closing still needs an explicit issuer confirmation.",
+      "citation_urls": [
+        "https://assets.publishing.service.gov.uk/media/6454ea952226ee000c0ae3a1/Full_Text.pdf",
+        "https://www.gov.uk/cma-cases/broadcom-slash-vmware-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "issuer_claim": {
+      "status": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 3 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "edition_count": 3,
+      "summary": "A definitive UK decision is outstanding. Closing still needs an explicit issuer confirmation.",
+      "citation_urls": [
+        "https://www.gov.uk/cma-cases/adobe-slash-figma-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "other_jurisdiction": {
+      "status": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 3 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "edition_count": 4,
+      "summary": "A definitive UK decision is outstanding. Closing still needs an explicit issuer confirmation.",
+      "citation_urls": [
+        "https://www.gov.uk/cma-cases/adobe-slash-figma-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "live_amd_feed": {
+      "status": {
+        "status": "ok",
+        "message": "10 AMD official releases; 0 matched archive originals checked.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": true,
+        "uk_clearance": true
+      },
+      "edition_count": 8,
+      "summary": "CMA has recorded UK clearance. The issuer has confirmed closing.",
+      "citation_urls": [
+        "https://assets.publishing.service.gov.uk/media/60f14ee5e90e0764d0ab7d45/AMD.Xilinx_Decision_160721_.pdf",
+        "https://ir.amd.com/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx",
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"
+      ],
+      "revenue_gap": true
+    },
+    "current_amd_cma": {
+      "status": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 3 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "watches_with_new_notice": {
+        "completion": true,
+        "uk_clearance": true
+      },
+      "edition_count": 10,
+      "summary": "CMA has recorded UK clearance. The issuer has confirmed closing.",
+      "citation_urls": [
+        "https://assets.publishing.service.gov.uk/media/60f14ee5e90e0764d0ab7d45/AMD.Xilinx_Decision_160721_.pdf",
+        "https://ir.amd.com/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx",
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"
+      ],
+      "revenue_gap": true
+    }
+  },
+  "same_list": [
+    "external",
+    "shared"
+  ],
+  "negative_names": {
+    "ZZB": [
+      {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 3 cases, with 0 named-party matches and 0 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      0
+    ],
+    "ON": [
+      {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 3 cases, with 0 named-party matches and 0 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      0
+    ]
+  },
+  "syndication_and_unknown_date": {
+    "unknown_date": {
+      "status": "ok",
+      "message": "Shared CMA catalogue checked 1 cases, with 1 named-party matches and 1 updated pages.",
+      "cached": false,
+      "retry_at": null
+    },
+    "original": {
+      "status": "ok",
+      "message": "1 AMD official releases; 1 matched archive originals checked.",
+      "cached": false,
+      "retry_at": null
+    },
+    "syndicated": {
+      "status": "ok",
+      "message": "1 AMD official releases; 0 matched archive originals checked.",
+      "cached": false,
+      "retry_at": null
+    },
+    "editions": [
+      5,
+      5
+    ],
+    "watches": [
+      {
+        "completion": true,
+        "uk_clearance": false
+      },
+      {
+        "completion": true,
+        "uk_clearance": false
+      }
+    ],
+    "reprint_listed_as_original": false,
+    "notices": 1
+  },
+  "unknown_date_ready": "CMA has recorded UK clearance. Closing still needs an explicit issuer confirmation.",
+  "world_labs_with_open_xilinx_mandate": {
+    "receipt": {
+      "status": "ok",
+      "message": "10 AMD official releases; 0 matched archive originals checked.",
+      "cached": false,
+      "retry_at": null
+    },
+    "topics": {
+      "World Labs": [
+        "proposed",
+        "completed"
+      ],
+      "Xilinx": []
+    },
+    "notices": 0
+  },
+  "issuer_claim_structured_origin": [
+    [
+      "regulator_update",
+      "2023-11-29T12:00:00.000000Z",
+      "Transaction parties, as reported by the CMA",
+      "UK",
+      "Adobe told the CMA that revenue from Figma would grow. The CMA has requested evidence for the parties' forecast."
+    ]
+  ],
+  "correction": [
+    [
+      "correction",
+      "2021-07-18T12:00:01.000000Z",
+      "Competition and Markets Authority",
+      "UK",
+      "Correction: paragraph 27 concerns network adapters, rather than server CPUs. The clearance decision stands."
+    ]
+  ],
+  "frozen_revenue": {
+    "readable_and_unchanged": true,
+    "denominator": 5,
+    "comparable": 1,
+    "amd": {
+      "label": "AMD",
+      "current": {
+        "id": "passage_f589850f9337312017f2482c",
+        "document_id": "doc_6a0dd53d56ed8eba6a31e33c",
+        "version_hash": "ce082ec356fd83aeb542a8351353198b72c30b7cba40f4ec56965d3dad5b0fe5",
+        "locator": "/units/USD/1/val",
+        "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000002488/us-gaap/RevenueFromContractWithCustomerExcludingAssessedTax.json",
+        "received_at": "2020-10-01T12:00:05.000000Z",
+        "retention": "full",
+        "period_start": "2020-03-29",
+        "period_end": "2020-06-27",
+        "unit": "USD",
+        "value": "1932000000",
+        "public_at": "2020-07-29",
+        "provenance": "Captured primary source",
+        "accession": "0000002488-20-000103",
+        "original_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248820000103/0000002488-20-000103-index.htm"
+      },
+      "prior": {
+        "id": "passage_67920dc319b13c079373c073",
+        "document_id": "doc_6a0dd53d56ed8eba6a31e33c",
+        "version_hash": "ce082ec356fd83aeb542a8351353198b72c30b7cba40f4ec56965d3dad5b0fe5",
+        "locator": "/units/USD/0/val",
+        "source_url": "https://data.sec.gov/api/xbrl/companyconcept/CIK0000002488/us-gaap/RevenueFromContractWithCustomerExcludingAssessedTax.json",
+        "received_at": "2020-10-01T12:00:05.000000Z",
+        "retention": "full",
+        "period_start": "2019-03-31",
+        "period_end": "2019-06-29",
+        "unit": "USD",
+        "value": "1531000000",
+        "public_at": "2020-07-29",
+        "provenance": "Captured primary source",
+        "accession": "0000002488-20-000103",
+        "original_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248820000103/0000002488-20-000103-index.htm"
+      },
+      "rank": 1,
+      "growth": "26.1920"
+    }
+  },
+  "old_question_readable_and_unchanged_without_later_facts": true,
+  "notice_queue": [
+    {
+      "title": "UK clearance announced",
+      "message": "AMD · Xilinx · UK clearance announced",
+      "created_at": "2021-06-29T16:00:00.000000Z",
+      "state": "pending",
+      "report_path": "/questions/question_eec927ef46d7ba6c8a4fac01977e5b72/edition_3d87f091601bb62ebcc2ba33326587e4"
+    },
+    {
+      "title": "Issuer confirmed closing",
+      "message": "AMD · Xilinx · Issuer confirmed closing",
+      "created_at": "2022-02-14T17:00:00.000000Z",
+      "state": "pending",
+      "report_path": "/questions/question_eec927ef46d7ba6c8a4fac01977e5b72/edition_b77211a53f80915d34f525805253a721"
+    }
+  ],
+  "timing": {
+    "first_readable_from_test_source": "2022-02-15T12:00:01Z",
+    "cadences": [
+      [
+        "amd_ir",
+        240
+      ],
+      [
+        "cma_cases",
+        240
+      ],
+      [
+        "fed_calendar",
+        1440
+      ],
+      [
+        "sec",
+        1440
+      ],
+      [
+        "sec_filing",
+        1440
+      ],
+      [
+        "sec_index",
+        60
+      ]
+    ],
+    "seconds_to_individual_routes": {
+      "amd_ir": 14399.0,
+      "cma_cases": 14401.0
+    },
+    "seconds_to_combined_rendered_check": 14407.0,
+    "receipt_history": [
+      {
+        "provider": "cma_cases",
+        "started_at": "2022-02-15T12:00:00.000000Z",
+        "finished_at": "2022-02-15T12:00:00.000000Z",
+        "status": "ok",
+        "detail": "Shared CMA catalogue checked 0 cases, with 0 named-party matches and 0 updated pages."
+      },
+      {
+        "provider": "amd_ir",
+        "started_at": "2022-02-15T12:00:00.000000Z",
+        "finished_at": "2022-02-15T12:00:00.000000Z",
+        "status": "ok",
+        "detail": "1 AMD official releases; 0 matched archive originals checked."
+      },
+      {
+        "provider": "amd_ir",
+        "started_at": "2022-02-15T16:00:00.000000Z",
+        "finished_at": "2022-02-15T16:00:00.000000Z",
+        "status": "ok",
+        "detail": "2 AMD official releases; 2 matched archive originals checked."
+      },
+      {
+        "provider": "cma_cases",
+        "started_at": "2022-02-15T16:00:02.000000Z",
+        "finished_at": "2022-02-15T16:00:02.000000Z",
+        "status": "ok",
+        "detail": "Shared CMA catalogue checked 1 cases, with 1 named-party matches and 1 updated pages."
+      }
+    ],
+    "late_adoption_new_notices": {
+      "completion": false,
+      "uk_clearance": false
+    }
+  },
+  "pagination": {
+    "checkpoint_after_failure": [
+      [
+        500,
+        501,
+        null,
+        0
+      ]
+    ],
+    "final": [
+      [
+        501,
+        501,
+        "2024-01-01T12:02:05.000000Z",
+        0
+      ]
+    ],
+    "catalog_requests": [
+      [
+        "2024-01-01T12:00:00.000000Z",
+        "www.gov.uk",
+        "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=0&count=500"
+      ],
+      [
+        "2024-01-01T12:00:00.000000Z",
+        "www.gov.uk",
+        "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=500&count=500"
+      ],
+      [
+        "2024-01-01T12:02:05.000000Z",
+        "www.gov.uk",
+        "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=500&count=500"
+      ]
+    ],
+    "scheduled_occurrences": [
+      [
+        "2024-01-01T12:00:00.000000Z",
+        "cma_cases",
+        "failed",
+        "Independent second-page 429. Shared catalogue checkpoint 500 of 501."
+      ],
+      [
+        "2024-01-01T12:02:05.000000Z",
+        "cma_cases",
+        "completed",
+        "Shared CMA catalogue checked 501 cases, with 1 named-party matches and 1 updated pages."
+      ]
+    ]
+  },
+  "paired_adoptions": {
+    "source_announcement": "2023-08-21T11:00:11+01:00",
+    "original": "https://www.gov.uk/government/news/cma-clears-broadcom-s-deal-to-buy-vmware",
+    "early_adopted": {
+      "before": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "after": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "receipt": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 1 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "rows": [
+        {
+          "condition": "completion",
+          "adopted_at": "2023-08-21T06:00:02.000000Z",
+          "queued": 0,
+          "fulfilled_by": null,
+          "published": null,
+          "precision": null,
+          "stage": null
+        },
+        {
+          "condition": "uk_clearance",
+          "adopted_at": "2023-08-21T06:00:02.000000Z",
+          "queued": 0,
+          "fulfilled_by": null,
+          "published": null,
+          "precision": null,
+          "stage": null
+        }
+      ]
+    },
+    "late_adopted": {
+      "before": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "after": {
+        "completion": false,
+        "uk_clearance": false
+      },
+      "receipt": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 1 cases, with 1 named-party matches and 1 updated pages.",
+        "cached": false,
+        "retry_at": null
+      },
+      "rows": [
+        {
+          "condition": "completion",
+          "adopted_at": "2023-08-21T10:15:02.000000Z",
+          "queued": 0,
+          "fulfilled_by": null,
+          "published": null,
+          "precision": null,
+          "stage": null
+        },
+        {
+          "condition": "uk_clearance",
+          "adopted_at": "2023-08-21T10:15:02.000000Z",
+          "queued": 0,
+          "fulfilled_by": null,
+          "published": null,
+          "precision": null,
+          "stage": null
+        }
+      ]
+    }
+  },
+  "real_https": {
+    "requests": [
+      {
+        "at": "2026-12-01T06:42:03.086974Z",
+        "host": "www.gov.uk",
+        "path": "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=0&count=500",
+        "bytes": 288303,
+        "sha256": "454c70c9b86c00a0669695113e070ec1c2503386d0284cc1dc785e90fb6bc952",
+        "finished": "2026-12-01T06:42:04.266889Z"
+      },
+      {
+        "at": "2026-12-01T06:42:04.294485Z",
+        "host": "www.gov.uk",
+        "path": "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=500&count=500",
+        "bytes": 243781,
+        "sha256": "3585ec33ad093150a884b2a5be0c51497bca0116b2dec0ccd73fcb9b4e248c31",
+        "finished": "2026-12-01T06:42:05.864134Z"
+      },
+      {
+        "at": "2026-12-01T06:42:05.879533Z",
+        "host": "www.gov.uk",
+        "path": "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=1000&count=500",
+        "bytes": 219858,
+        "sha256": "ba2799a6df565c736844727bd248e97630982e18cea9fa146b87785fe5efb238",
+        "finished": "2026-12-01T06:42:06.962973Z"
+      },
+      {
+        "at": "2026-12-01T06:42:06.980664Z",
+        "host": "www.gov.uk",
+        "path": "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=1500&count=500",
+        "bytes": 220331,
+        "sha256": "bee21fb5b7ba5e52918c71aef7a2d185a7b1ddffd651e3d584a66a62a8ee062a",
+        "finished": "2026-12-01T06:42:08.095271Z"
+      },
+      {
+        "at": "2026-12-01T06:42:08.113413Z",
+        "host": "www.gov.uk",
+        "path": "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=2000&count=500",
+        "bytes": 225292,
+        "sha256": "9235ea3e2d9ee81781b77cbac22598bab63f6fb2e4dafe91962f942c67d87300",
+        "finished": "2026-12-01T06:42:08.739847Z"
+      },
+      {
+        "at": "2026-12-01T06:42:09.113731Z",
+        "host": "www.gov.uk",
+        "path": "/api/search.json?filter_format=cma_case&order=-public_timestamp&fields=title%2Clink%2Cdescription%2Cpublic_timestamp&start=2500&count=500",
+        "bytes": 44189,
+        "sha256": "8c3ff4e6b67984515512aec0c2135607f755fe3488600d73686ca83c54e02fc5",
+        "finished": "2026-12-01T06:42:09.957041Z"
+      },
+      {
+        "at": "2026-12-01T06:42:10.113999Z",
+        "host": "www.gov.uk",
+        "path": "/api/content/cma-cases/broadcom-slash-vmware-merger-inquiry",
+        "bytes": 35388,
+        "sha256": "7383b0dcb8b73c63ff4eef805481a924b0588790f059d07a3e5f47236b7913c0",
+        "finished": "2026-12-01T06:42:10.608906Z"
+      },
+      {
+        "at": "2026-12-01T06:42:10.889371Z",
+        "host": "ir.amd.com",
+        "path": "/news-events/press-releases/rss",
+        "bytes": 7489,
+        "sha256": "adbc6393ed5f7dfa67a2a7dde7ea444210ef340bfdae2e283e8705763a9a2a7f",
+        "finished": "2026-12-01T06:42:11.119043Z"
+      },
+      {
+        "at": "2026-12-01T06:42:11.889599Z",
+        "host": "ir.amd.com",
+        "path": "/sitemap.xml",
+        "bytes": 319302,
+        "sha256": "a260b8d4e412ad9d9e6df29ea5191b3e18d757faf923af3b8b20e651ae26222c",
+        "finished": "2026-12-01T06:42:12.406274Z"
+      },
+      {
+        "at": "2026-12-01T06:42:12.890331Z",
+        "host": "ir.amd.com",
+        "path": "/news-events/press-releases/detail/1306/amd-completes-acquisition-of-world-labs",
+        "bytes": 33502,
+        "sha256": "7e5bdb55223672bb7be2d03f301d62163b743ea20012bfa4d16d48b1541a258e",
+        "finished": "2026-12-01T06:42:13.200485Z"
+      },
+      {
+        "at": "2026-12-01T06:42:13.890578Z",
+        "host": "ir.amd.com",
+        "path": "/news-events/press-releases/detail/1299/amd-to-acquire-world-labs-to-advance-the-future-of-ai-compute",
+        "bytes": 39219,
+        "sha256": "1f8b0dd7af1d73433f13efd8c5ac426d0d27f0be8d92268fdcfc54407a471953",
+        "finished": "2026-12-01T06:42:14.231282Z"
+      },
+      {
+        "at": "2026-12-01T06:42:14.890700Z",
+        "host": "ir.amd.com",
+        "path": "/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx",
+        "bytes": 38409,
+        "sha256": "325c998e089f7308f2f01f22f13f1b4a54f7a8304ed95aedd5e579aa8e921f72",
+        "finished": "2026-12-01T06:42:15.218375Z"
+      },
+      {
+        "at": "2026-12-01T06:42:15.890849Z",
+        "host": "ir.amd.com",
+        "path": "/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "bytes": 48240,
+        "sha256": "9892b6f3a03eb98abf44f9dc5a9c896af61b2d1087320789d9ccc22a69b1154b",
+        "finished": "2026-12-01T06:42:16.207060Z"
+      },
+      {
+        "at": "2026-12-01T06:42:16.311709Z",
+        "host": "www.gov.uk",
+        "path": "/api/content/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry",
+        "bytes": 18410,
+        "sha256": "635461c96e8a5a750a2235e4c25abc9a09b0550464dfafaba7d0221c3399a983",
+        "finished": "2026-12-01T06:42:16.926656Z"
+      }
+    ],
+    "receipt": {
+      "AVGO_cma_cases": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 2600 cases, with 1 named-party matches and 1 updated pages."
+      },
+      "AMD_amd_ir": {
+        "status": "ok",
+        "message": "10 AMD official releases; 4 matched archive originals checked."
+      },
+      "AMD_cma_cases": {
+        "status": "ok",
+        "message": "Shared CMA catalogue checked 2600 cases, with 1 named-party matches and 1 updated pages."
+      }
+    },
+    "primary_links_from_live_rendered_reader": {
+      "AVGO_cma_cases": [
+        "https://assets.publishing.service.gov.uk/media/6454ea952226ee000c0ae3a1/Full_Text.pdf",
+        "https://www.gov.uk/cma-cases/broadcom-slash-vmware-merger-inquiry"
+      ],
+      "AMD_amd_ir": [
+        "https://ir.amd.com/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx",
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader"
+      ],
+      "AMD_cma_cases": [
+        "https://assets.publishing.service.gov.uk/media/60f14ee5e90e0764d0ab7d45/AMD.Xilinx_Decision_160721_.pdf",
+        "https://ir.amd.com/news-events/press-releases/detail/1047/amd-completes-acquisition-of-xilinx",
+        "https://ir.amd.com/news-events/press-releases/detail/977/amd-to-acquire-xilinx-creating-the-industrys-high-performance-computing-leader",
+        "https://www.gov.uk/cma-cases/advanced-micro-devices-inc-slash-xilinx-inc-merger-inquiry"
+      ]
+    }
+  },
+  "independently_retained_sha256": {
+    "amd-case.json": "635461c96e8a5a750a2235e4c25abc9a09b0550464dfafaba7d0221c3399a983",
+    "amd-proposal.html": "9892b6f3a03eb98abf44f9dc5a9c896af61b2d1087320789d9ccc22a69b1154b",
+    "amd-close.html": "325c998e089f7308f2f01f22f13f1b4a54f7a8304ed95aedd5e579aa8e921f72",
+    "amd-ir.xml": "7b9bb661cb9c2fe26a4229c2f7eb361f23651d608c0b17f15f2853adf53abcc9",
+    "avgo-case.json": "7383b0dcb8b73c63ff4eef805481a924b0588790f059d07a3e5f47236b7913c0",
+    "avgo-provisional.json": "db010ec0c1e110ae8db1d98fd831e6b35680590eb327821b5397e85104858e17",
+    "avgo-final.json": "d4b995376685f970c33bb6e20e006eaa4993d1c3abbe5cf769099608a8cbb796",
+    "adobe-case.json": "2d2b533db7a438cba7f0d5c1482e56830dd8affb885c526419180605259d5327"
+  },
+  "unknown_issuer_coverage": [
+    {
+      "name": "Regulatory and exchange disclosures",
+      "gap": "No separate exchange feed."
+    },
+    {
+      "name": "Company investor relations",
+      "gap": "No general IR feed for this issuer."
+    },
+    {
+      "name": "Independent news",
+      "gap": "No independent newsroom feed registered."
+    },
+    {
+      "name": "Industry and supply chain",
+      "gap": "No general industry feed registered."
+    },
+    {
+      "name": "Policy and calendars",
+      "gap": "Only named releases are covered."
+    }
+  ],
+  "holdout_structured_clearance": [
+    {
+      "stage": "uk_clearance",
+      "published": null,
+      "precision": "publication unknown",
+      "original": "https://www.gov.uk/cma-cases/broadcom-slash-vmware-merger-inquiry",
+      "authority": "Competition and Markets Authority"
+    }
+  ],
+  "candidate_20_file_fingerprint": "9aecf4195a47f4c96b99dc3bc37c80b76c82ff7e9786ac3b346a9bae14836907",
+  "independent_full_suite": {
+    "total": 366,
+    "passed": 363,
+    "skipped": 3,
+    "seconds": 80.471,
+    "full_tree_manifest": "e2a23dd6242681f3e17fe87e34e50efc33dd34d13c83bd7bba5b521411007e7d"
+  }
+}

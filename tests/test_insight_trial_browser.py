@@ -82,11 +82,13 @@ def foreground_desk(browser, folder):
     find_spec("playwright"), "Install the browser-test dependency group"
 )
 class ForegroundTrialTest(unittest.TestCase):
+    def open_workspace_tool(self, page, label):
+        page.get_by_label("Workspace menu", exact=True).click()
+        page.get_by_role("navigation", name="Workspace tools").get_by_role("link", name=label, exact=True).click()
+
     def check_monitor_history(self, page):
         """Poll the rendered desk until its foreground dispatcher has checked both listings."""
-        page.get_by_role("navigation").get_by_role(
-            "link", name="Events & monitoring"
-        ).click()
+        self.open_workspace_tool(page, "Events & monitoring")
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
             success = page.get_by_text("NVDA · ISSUER · completed", exact=True)
@@ -159,7 +161,7 @@ class ForegroundTrialTest(unittest.TestCase):
                             "Fixture workspace · synthetic evidence"
                         ).is_visible()
                     )
-                    nav.get_by_role("link", name="Events & monitoring").click()
+                    self.open_workspace_tool(page, "Events & monitoring")
                     for ticker in ("NVDA", "MSFT"):
                         page.get_by_text("Set a check schedule", exact=True).click()
                         route = page.get_by_role(
@@ -182,10 +184,11 @@ class ForegroundTrialTest(unittest.TestCase):
                         "Check the issuer's reported revenue and outlook."
                     )
                     event.get_by_role("button", name="Add to plan").click()
-                    nav.get_by_role("link", name="Today", exact=True).click()
+                    nav.get_by_role("link", name="Monitor", exact=True).click()
+                    page.get_by_role("link", name="Calendar", exact=True).click()
                     self.assertIn(PREPARATION, page.locator("main").inner_text())
 
-                    nav.get_by_role("link", name="Research", exact=True).click()
+                    page.get_by_role("link", name="Ask a question").click()
                     page.get_by_label("Listing").select_option(label="NVDA · NASDAQ")
                     page.get_by_label("Research question").fill(QUESTION)
                     page.get_by_role("button", name="Investigate", exact=True).click()
@@ -210,9 +213,7 @@ class ForegroundTrialTest(unittest.TestCase):
                     page.get_by_text("Plan a follow-up question", exact=True).click()
                     page.get_by_label("Question to investigate").fill(DEMO_QUESTION)
                     page.get_by_role("button", name="Save planned question").click()
-                    nav.get_by_role(
-                        "link", name="Upcoming research", exact=True
-                    ).click()
+                    self.open_workspace_tool(page, "Upcoming research")
                     pending = page.locator("article").filter(
                         has=page.get_by_text(DEMO_QUESTION, exact=True)
                     )
@@ -231,9 +232,8 @@ class ForegroundTrialTest(unittest.TestCase):
                     self.check_monitor_history(page)
 
                 with foreground_desk(browser, folder) as page:
-                    nav = page.get_by_role("navigation")
                     self.assertIn(PREPARATION, page.locator("main").inner_text())
-                    nav.get_by_role("link", name="Journal", exact=True).click()
+                    self.open_workspace_tool(page, "Journal")
                     note = page.locator("article").filter(
                         has=page.get_by_text(NOTE, exact=True)
                     )
@@ -257,16 +257,14 @@ class ForegroundTrialTest(unittest.TestCase):
                     self.assertTrue(
                         page.get_by_text("partial", exact=True).is_visible()
                     )
-                    nav.get_by_role("link", name="Journal", exact=True).click()
+                    self.open_workspace_tool(page, "Journal")
                     self.assertIn("Investigated through revision 1", plan.inner_text())
-                    nav.get_by_role(
-                        "link", name="Upcoming research", exact=True
-                    ).click()
+                    self.open_workspace_tool(page, "Upcoming research")
                     self.assertFalse(
                         page.get_by_text(DEMO_QUESTION, exact=True).is_visible()
                     )
 
-                    nav.get_by_role("link", name="Journal", exact=True).click()
+                    self.open_workspace_tool(page, "Journal")
                     note.get_by_role("link", name=QUESTION, exact=True).click()
                     self.assertEqual(urlsplit(page.url).path, original)
                     page.get_by_role("button", name="Investigate again").click()

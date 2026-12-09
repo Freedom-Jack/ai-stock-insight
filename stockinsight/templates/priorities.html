@@ -1,0 +1,67 @@
+{% macro pref(u, resume=false) %}
+<form method="post" action="/actions/{{ 'resume-reading' if resume else 'postpone-reading' }}">{{ token() }}
+<input type="hidden" name="question" value="{{ u.question }}"><input type="hidden" name="edition" value="{{ u.edition }}">
+{% if resume %}<button>{{ tr("Resume reading now") }}</button>{% else %}
+<label>{{ tr("Revisit at local time") }} <input required type="datetime-local" name="until"></label>
+<label>{{ tr("Time zone") }} <input required name="timezone" value="{{ u.timezone or 'America/New_York' }}" list="desk-timezones"></label>
+<p>{{ tr("A new material correction or an explicit deadline within two hours can bring this question back sooner. Its monitoring continues.") }}</p>
+<button>{{ tr("Postpone this question") }}</button>{% endif %}</form>{% endmacro %}
+{% macro reading(u, compact=false) %}
+<article class="entry" data-question="{{ u.question or '' }}">
+{% if not compact %}<h3><a href="{{ u.url }}">{{ u.title }}</a></h3>{% endif %}
+{% if u.customer_lead %}<p><a href="/discovery#{{ u.customer_lead }}">{{ tr("Review this customer and choose a follow-up") }}</a></p>{% endif %}
+{% if u.objective and u.objective!=u.title %}<p>{{ tr("Your instruction · {0}", u.objective) }}</p>{% endif %}
+{% if u.watch %}<strong>{{ u.watch.label }} · {{ tr('Ready to review') if u.watch.state=='met' else tr('Evidence revised') }}</strong>{% endif %}
+<p>{{ u.summary }}</p>{% if u.reason and u.reason!=u.summary %}<p>{{ u.reason }}</p>{% endif %}
+{% if u.why_now!=u.reason and u.why_now!=u.summary %}<p>{{ u.why_now }}</p>{% endif %}
+{% if u.override %}<p>{{ tr("{0} Your postponed time is {1}.", u.override, u.until) }}</p>{% endif %}
+{% if u.source_excerpt and u.source_excerpt.text and u.source_excerpt.text!=u.summary %}
+<blockquote><p>{{ u.source_excerpt.text|truncate(650,false,'…',0) }}</p><small>{{ u.source_excerpt.title }}{% if u.source_excerpt.locator %} · {{ u.source_excerpt.locator }}{% endif %}</small></blockquote>
+{% endif %}
+{% if u.source_excerpt and u.source_excerpt.gap %}<p>{{ u.source_excerpt.gap }}</p>{% endif %}
+{% if u.citation %}<a href="{{ u.url }}?section={{ u.citation|urlencode }}#selected-passage">{{ tr("Inspect cited evidence") }}</a>{% endif %}
+{% if u.previous %} · <a href="{{ u.previous }}">{{ tr("Earlier edition") }}</a>{% endif %}
+{% if u.answers %}{% for a in u.answers %}<p><a href="/questions/{{ u.question }}/{{ a.answer_edition }}#followups">{{ a.prompt }}</a> · {{ a.answer }}</p>{% endfor %}{% endif %}
+{% if u.watch %}<p><a href="/selection/{{ u.watch.selection }}?selected={{ u.watch.listing }}#review">{{ tr("Frozen peer comparison and review condition") }}</a>
+{% if u.watch.journal %} · <a href="/journal#{{ u.watch.journal }}">{{ tr("Read your original reason") }}</a>{% endif %}</p>{% endif %}
+{% if u.question %}{% if u.override %}{{ pref(u,true) }}{% endif %}<details><summary>{{ tr("Read later") }}</summary>{{ pref(u) }}</details>{% endif %}
+</article>{% endmacro %}
+<datalist id="desk-timezones"><option>America/New_York</option><option>America/Chicago</option><option>America/Los_Angeles</option><option>Europe/London</option><option>Asia/Shanghai</option><option>UTC</option></datalist>
+{% if reading_page is defined %}
+<p><a href="/research/inbox">{{ tr("Reading queue") }}</a></p><h1>{{ tr("Remaining reading") }}</h1>
+{% set offset=3+reading_page*25 %}
+{% for u in priorities.cards[offset:offset+25] %}{{ reading(u) }}{% else %}<p>{{ tr("No further items.") }}</p>{% endfor %}
+<nav>{% if reading_page %}<a href="/today/reading?index={{ reading_page-1 }}">{{ tr("Previous") }}</a>{% endif %}
+{% if priorities.cards|length>offset+25 %}<a href="/today/reading?index={{ reading_page+1 }}">{{ tr("Next") }}</a>{% endif %}</nav>
+{% else %}
+{% if priorities.cards %}{% set lead=priorities.cards[0] %}
+<section class="lead-story" id="read-first">
+  <div class="rubric"><span class="signal-dot"></span>{{ tr("Read first") }}{% if lead.kind=='portfolio' and lead.subjects %} · {{ lead.subjects[:3]|join(' / ') }}{% endif %}{% if lead.as_of %}<span class="rubric-date">{{ tr("As of {0}", lead.as_of[:10]) }}</span>{% endif %}</div>
+  <h2><a href="{{ lead.url }}">{{ lead.title.split('?')[0] ~ '?' if lead.kind=='portfolio' and '?' in lead.title else lead.title }}</a></h2>
+  <p>{{ (lead.override or lead.reason or lead.why_now or lead.summary)|truncate(230, false, '…') }}</p>
+  <a class="story-action" href="{{ lead.url }}">{{ tr("Open research") }} <span aria-hidden="true">↗</span></a>
+</section>
+<details class="lead-tools"><summary>{{ tr("Evidence & reading options") }}</summary>{{ reading(lead, true) }}</details>
+{% if priorities.cards|length>1 %}<section id="other-priorities" class="secondary-stories"><h2>{{ tr("Also worth your time") }}</h2>{% for u in priorities.cards[1:3] %}<div class="story-line"><div class="rubric">{{ labels.get(u.attention,'Research') }}{% if u.subjects %} · {{ u.subjects[:3]|join(' / ') }}{% endif %}</div><h3><a href="{{ u.url }}">{{ u.title }}</a></h3><details><summary>{{ tr("Reading options") }}</summary>{{ reading(u,true) }}</details></div>{% endfor %}</section>{% endif %}
+{% if priorities.cards|length>3 %}<p><a href="/today/reading">{{ tr("All remaining items ({0})", priorities.cards|length-3) }}</a></p>{% endif %}
+{% else %}<section class="lead-story quiet-story"><div class="rubric"><span class="signal-dot"></span>{{ tr("Reading queue") }}</div><h2>{{ tr("No new findings need review.") }}</h2><a class="story-action" href="/questions">{{ tr("Browse saved research") }} <span aria-hidden="true">↗</span></a></section>{% endif %}
+{% if priorities.checked %}<p><a href="/questions/history">{{ tr("{0} routine {1} in the past 24 hours", priorities.checked, tr('check') if priorities.checked==1 else tr('checks')) }}</a></p>{% endif %}
+{% if priorities.delayed %}<section id="postponed"><h2>{{ tr("Postponed reading") }}</h2>{% for u in priorities.delayed %}<article>
+<a href="{{ u.url }}">{{ u.title }}</a> · {{ u.until }}{{ pref(u,true) }}</article>{% endfor %}</section>{% endif %}
+{% set a=priorities.activity %}
+{% if a.pending or a.running or a.choices or a.waiting or a.sources or a.local or a.missed or priorities.commitments %}
+<details id="research-activity"><summary>{{ tr("What the research host is doing") }}</summary>
+<p>{{ tr("{0} of {1} event investigations used this UTC day. Reading saved evidence uses zero. Allowance resets at {2} UTC.", a.used, a.limit, a.reset[:16]|replace('T',' ')) }}</p>
+{% for p in a.running %}<p><strong>{{ tr('Waiting for the assigned assistant') if p.state=='awaiting_assistant' else tr('Investigating') }}</strong> · {{ p.objective }} · <a href="/events/{{ p.event_version_id }}">{{ tr("Source event") }}</a></p>{% endfor %}
+{% for p in a.pending %}<p><strong>{{ p.action }}</strong> · {{ p.objective }}<br>{{ p.reason }} {% if p.next_at %}{{ tr("Next eligible {0} UTC.", p.next_at[:16]|replace('T',' ')) }}{% endif %} <a href="{{ p.url }}">{{ tr("Source event") }}</a></p>{% endfor %}
+{% for p in a.choices %}<p><strong>{{ p.state|capitalize }}</strong> · {{ p.objective }}<br>{{ tr("{0} UTC · {1}", p.started_at[:16]|replace('T',' '), p.engine) }}{% if p.reason %} · {{ p.reason }}{% endif %}
+{% if p.edition %} · <a href="/questions/{{ p.question }}/{{ p.edition }}">{{ tr("Read saved result") }}</a>{% else %} · <a href="/events/{{ p.event_version_id }}">{{ tr("Source event") }}</a>{% endif %}</p>{% endfor %}
+{% for s in a.sources %}<p><strong>{{ tr("Source check incomplete") }}</strong> · {{ s.ticker }} · {{ s.provider }} · {{ s.status }}{% if s.retry_at %} {{ tr("· retry {0}", s.retry_at) }}{% endif %} · <a href="/monitor">{{ tr("Check history") }}</a></p>{% endfor %}
+{% if a.local %}<details><summary>{{ tr("Conditions checked against saved filings") }}</summary>{% for p in a.local %}<p>{{ p.objective }} · {{ p.summary }}
+{% if p.matched is none %}{{ tr("Waiting for a comparable source edition.") }}{% endif %} <a href="/questions/{{ p.question }}/{{ p.edition }}">{{ tr("Review calculation") }}</a></p>{% endfor %}</details>{% endif %}
+{% if priorities.commitments %}<details><summary>{{ tr("Open commitments and deadlines") }}</summary>{% for c in priorities.commitments %}<p>{{ c.objective }} · {{ c.local_due }} · {{ c.state }}</p>{% endfor %}<a href="/goals">{{ tr("Review goal and deadline history") }}</a></details>{% endif %}
+{% if a.missed %}<details><summary>{{ tr("Missed commitments this week") }}</summary>{% for m in a.missed %}<p>{{ tr("{0} · due {1} UTC · {2}", m.objective, m.due_at[:16]|replace('T',' '), tr('recovery recorded') if m.finished_at else tr('recovery pending')) }}</p>{% endfor %}<a href="/goals">{{ tr("All deadline records") }}</a></details>{% endif %}
+{% if a.waiting %}<details><summary>{{ tr("Waiting for evidence and logged observations") }}</summary>{% for p in a.waiting %}<p>{{ tr('Wait') if p.decision=='later' else tr('Recorded') }} · {{ p.objective }}<br>{{ p.reason }}
+{% if p.next_check %}{{ tr("Next check {0}.", p.next_check) }}{% endif %} <a href="/events/{{ p.event_version_id }}">{{ tr("Observation") }}</a></p>{% endfor %}</details>{% endif %}
+</details>{% endif %}
+{% endif %}

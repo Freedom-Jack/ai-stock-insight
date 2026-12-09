@@ -1,0 +1,94 @@
+{
+  "package": "stock-insight-guided-research",
+  "version": "1.0",
+  "research_date": "2026-11-26",
+  "timezone": "America/New_York",
+  "status": "documentation_and_contract_specs_only",
+  "repository": "Freedom-Jack/ai-stock-insight",
+  "reviewed_public_commit": "e429a9d9615db187aae471ac3052c165e8e1c55e",
+  "synthetic_base_cases": 50,
+  "paired_guidance_controls": 12,
+  "case_execution_status": "not_executed",
+  "files": [
+    {
+      "path": "START_HERE.md",
+      "bytes": 5772,
+      "sha256": "003188ceb15d8cd0a7844bd809b98aeae199e37a81296506d3811386c4e74be5"
+    },
+    {
+      "path": "delivery/BASELINE_AND_GAPS.md",
+      "bytes": 6822,
+      "sha256": "0bef23499ed94854be99f9c96aacef8af2ff89740b54feaefefefbd5f2d575ae"
+    },
+    {
+      "path": "delivery/BUILD_PLAN.md",
+      "bytes": 8070,
+      "sha256": "51a2e6bb51eeba3db8c6c7c610ffa48ea3da5393551a971da6ec57dee9e647a2"
+    },
+    {
+      "path": "delivery/CODEX_START_PROMPT.md",
+      "bytes": 5115,
+      "sha256": "22e1572c34f0000e7f7298162df631a370e3c88fc83aa25c02aafdea23c90024"
+    },
+    {
+      "path": "delivery/REVIEW_AND_HANDOFF.md",
+      "bytes": 3661,
+      "sha256": "57fc8e70a704c6032650a0cab0c14c1d1bb564a044d15293366bbbada8494908"
+    },
+    {
+      "path": "design/ARCHITECTURE_AND_CONTRACTS.md",
+      "bytes": 8741,
+      "sha256": "39c5391311b1352d3e23d85378c46c3381b83bb6893ccab16af41b9f3e581735"
+    },
+    {
+      "path": "design/EVAL_SPEC.md",
+      "bytes": 9991,
+      "sha256": "4c9160e7d5e8233f47bd3dfa5ea07ef9241917ff98877cd3da0c2af5832daaa8"
+    },
+    {
+      "path": "design/GUIDED_RESEARCH_POLICY.md",
+      "bytes": 9857,
+      "sha256": "51083a98a793d6b5128ff12da10773825e00b19c611e782406f8d505c5606c2f"
+    },
+    {
+      "path": "design/TOOLS_AND_REUSE.md",
+      "bytes": 8830,
+      "sha256": "3b16cf59559901e16df03fff5051ee2a68f85859166a27c26a2acf63491a2975"
+    },
+    {
+      "path": "examples/CASEBOOK.md",
+      "bytes": 15925,
+      "sha256": "de76b5291e1f70176b84ffa16ab456d0ebfd374430827af4d6111d2bf08a8294"
+    },
+    {
+      "path": "examples/eval_cases.jsonl",
+      "bytes": 64482,
+      "sha256": "67365a3cd492d78e559c20fbff012de1b8e33f253d6fa9b328b9f42b62ccfd4f"
+    },
+    {
+      "path": "research/CLOSED_SOURCE_EVIDENCE.md",
+      "bytes": 17833,
+      "sha256": "156f586e5a351cebac0735c1336ff6b9784d05c3c1e452e77fc61acaa328a166"
+    },
+    {
+      "path": "research/INVESTMENT_FOUNDATIONS.md",
+      "bytes": 7996,
+      "sha256": "d9bf8c6f08195dd380b35b74de5b59a9b8edece18ca64f87db240d1e54007d8c"
+    },
+    {
+      "path": "research/OPEN_SOURCE_EVIDENCE.md",
+      "bytes": 26121,
+      "sha256": "be8aa5400756adb6804a40cc075df017393b82ab86e3d676865ce22addfb9044"
+    },
+    {
+      "path": "research/PRODUCT_COMPARISON.md",
+      "bytes": 11744,
+      "sha256": "4d81d367afc79a5bb37cf95d3565c2c5227dff702cafa49d37b7688a5e5c70ac"
+    },
+    {
+      "path": "research/SOURCES.md",
+      "bytes": 8585,
+      "sha256": "0cb834f67467fdaf48ae2cc50f3ce5c3af11db59203e50c8f837ee273f263a12"
+    }
+  ]
+}

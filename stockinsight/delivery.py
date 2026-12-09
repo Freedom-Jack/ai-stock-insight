@@ -9,6 +9,9 @@ import re
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from stockwatch.monitor import _retry_after
 
 from .db import instant, is_fixture, now, uid, write
 
@@ -29,13 +32,32 @@ CREATE TABLE delivery_attempts(
 );
 """
 
+MONITOR_RETRY_SCHEMA = """
+ALTER TABLE delivery_settings ADD COLUMN ntfy_retry_at TEXT;
+CREATE INDEX delivery_attempt_history ON delivery_attempts(notice_id,outcome);
+CREATE INDEX delivery_active_attempts ON delivery_attempts(channel,deadline) WHERE outcome='sending';
+"""
+
 _ID = r"[A-Za-z0-9_-]{1,96}"
+_MONITOR_PATH = rf"monitor(?:#{_ID}|/events/[0-9a-f]{{1,64}}/[1-9][0-9]{{0,18}}|/impact/edition_[0-9a-f]{{32}})?"
 _REPORT = re.compile(
-    rf"/(?:today|status|journal|upcoming|goals(?:/reports/{_ID})?|cases/{_ID}|events/{_ID}|"
+    rf"/(?:today|status|journal|upcoming|{_MONITOR_PATH}|goals(?:/reports/{_ID})?|cases/{_ID}|events/{_ID}|questions/{_ID}/{_ID}|"
     rf"methods(?:\?instrument_id={_ID})?(?:#{_ID})?)\Z"
 )
 GENERIC_TITLE = "Stock Insight"
 GENERIC_MESSAGE = "A research update is ready in your private desk."
+
+# After an ambiguous POST, retry a monitor notice automatically only when
+# explicitly enabled. A second missing acknowledgement always needs review.
+_RETRYABLE = """(n.state='pending' OR (
+    (n.state='failed' OR (n.state='uncertain' AND :retry_unknown
+       AND n.notice_key GLOB 'monitor:ntfy:*'
+       AND (SELECT count(*) FROM delivery_attempts a WHERE a.notice_id=n.id AND a.outcome='uncertain') < 2))
+    AND (SELECT count(*) FROM delivery_attempts a WHERE a.notice_id=n.id) < 6))"""
+
+
+def _retry_unknown():
+    return os.environ.get("STOCKINSIGHT_MONITOR_RETRY_UNCERTAIN") == "1"
 
 
 def _later(stamp, **delta):
@@ -84,6 +106,14 @@ def enqueue(db, *, key, title, message, report_path, at=None):
         return ident
 
 
+def enqueue_monitor(db, *, event_id, version, title, message, report_path="/monitor", at=None):
+    """Queue a frozen monitor version on the existing private notification route."""
+    if not isinstance(event_id, str) or not event_id.strip() or type(version) is not int or version < 1:
+        raise ValueError("A monitor notice requires an event ID and positive integer version.")
+    return enqueue(db, key=f"monitor:ntfy:{event_id}:{version}", title=title, message=message,
+                   report_path=report_path, at=at)
+
+
 def _channel():
     return "ntfy" if os.environ.get("STOCKINSIGHT_NOTIFICATION_CHANNEL") == "ntfy" else "unconfigured"
 
@@ -127,16 +157,19 @@ def _claim(db, stamp, channel):
         and _available(channel)
         and db.execute("SELECT enabled FROM delivery_settings").fetchone()[0]
     )
-    due = """SELECT * FROM delivery_notices n WHERE (state='pending' OR (state='failed' AND
-             (SELECT count(*) FROM delivery_attempts a WHERE a.notice_id=n.id)<6)) AND next_at<=?
-             AND expires_at>? ORDER BY created_at,id LIMIT 1"""
+    params = {"stamp": stamp, "channel": channel, "retry_unknown": _retry_unknown()}
+    due = f"""SELECT * FROM delivery_notices n WHERE {_RETRYABLE}
+             AND next_at<=:stamp AND expires_at>:stamp
+             AND NOT EXISTS (SELECT 1 FROM delivery_settings WHERE ntfy_retry_at>:stamp)
+             AND NOT EXISTS (SELECT 1 FROM delivery_attempts WHERE channel=:channel AND outcome='sending')
+             ORDER BY created_at,id LIMIT 1"""
     maintenance = db.execute(
         """SELECT 1 FROM delivery_attempts WHERE outcome='sending' AND deadline<=?
         UNION ALL SELECT 1 FROM delivery_notices WHERE state IN ('pending','failed','uncertain') AND expires_at<=? LIMIT 1""",
         (stamp, stamp),
     ).fetchone()
     if not maintenance and not (
-        can_send and db.execute(due, (stamp, stamp)).fetchone()
+        can_send and db.execute(due, params).fetchone()
     ):
         return None
     with write(db):
@@ -158,13 +191,13 @@ def _claim(db, stamp, channel):
             or not db.execute("SELECT enabled FROM delivery_settings").fetchone()[0]
         ):
             return None
-        row = db.execute(due, (stamp, stamp)).fetchone()
+        row = db.execute(due, params).fetchone()
         if not row:
             return None
         attempt = uid("delivery")
         db.execute(
-            "UPDATE delivery_notices SET state='sending',active_attempt=? WHERE id=?",
-            (attempt, row["id"]),
+            "UPDATE delivery_notices SET state='sending',active_attempt=?,next_at=? WHERE id=?",
+            (attempt, _later(stamp, minutes=2), row["id"]),
         )
         db.execute(
             """INSERT INTO delivery_attempts(id,notice_id,channel,started_at,deadline,outcome,detail)
@@ -190,9 +223,15 @@ def _finish(db, attempt, state, detail, *, observation=None, at=None):
         ).fetchone()[0]
         next_at = (
             _later(stamp, minutes=min(60, 2 ** min(n, 6)))
-            if state == "failed"
+            if state in ("failed", "uncertain")
             else stamp
         )
+        if observation and observation.get("http_status") in (429, 503):
+            next_at = max(next_at, observation.get("retry_at") or stamp)
+            db.execute(
+                "UPDATE delivery_settings SET ntfy_retry_at=max(coalesce(ntfy_retry_at,''),?)",
+                (next_at,),
+            )
         db.execute(
             """UPDATE delivery_attempts SET finished_at=?,outcome=?,detail=?,accepted_at=coalesce(accepted_at,?),
                       shown_at=?,observation=? WHERE id=? AND outcome='sending'""",
@@ -214,7 +253,7 @@ def _finish(db, attempt, state, detail, *, observation=None, at=None):
         return True
 
 
-def _ntfy():
+def _ntfy(*, at=None):
     host, port, path, token = _ntfy_config()
     connection = http.client.HTTPSConnection(host, port, timeout=8)
     try:
@@ -237,7 +276,16 @@ def _ntfy():
             },
         )
         reply = connection.getresponse()
-        if reply.status in (401, 403, 404, 429):
+        if reply.status in (429, 503):
+            observation = {"http_status": reply.status}
+            if isinstance(reply.headers.get("Retry-After"), str):
+                observation["retry_at"] = _retry_after(reply, instant(at or now()))
+            return (
+                "failed" if reply.status == 429 else "uncertain",
+                f"Notification service requested backoff (HTTP {reply.status}).",
+                observation,
+            )
+        if reply.status in (401, 403, 404):
             return (
                 "failed",
                 f"Notification provider declined dispatch (HTTP {reply.status}).",
@@ -279,31 +327,40 @@ def _ntfy():
 
 
 def tick(db, *, at=None):
+    from . import backup
+    if backup.inspecting(db):
+        return None
     stamp = instant(at or now())
     channel = _channel()
     claimed = _claim(db, stamp, channel)
     if claimed is None:
         return None
     attempt, _ = claimed
-    state, detail, observation = _ntfy()
+    state, detail, observation = _ntfy(at=at)
     _finish(db, attempt, state, detail, observation=observation, at=at)
     return state
 
 
 def dashboard(db):
     channel = _channel()
+    settings = db.execute("SELECT enabled,ntfy_retry_at FROM delivery_settings").fetchone()
+    notices = []
+    eastern = ZoneInfo("America/New_York")
+    for row in db.execute(
+        f"""SELECT n.*, CASE WHEN {_RETRYABLE} THEN max(next_at,coalesce(:cooldown,'')) END AS eligible_at
+            FROM delivery_notices n ORDER BY created_at DESC,id LIMIT 60""",
+        {"retry_unknown": _retry_unknown(), "cooldown": settings["ntfy_retry_at"]},
+    ):
+        notice = dict(row)
+        notice["created_local"] = datetime.fromisoformat(row["created_at"]).astimezone(eastern).strftime("%Y-%m-%d %H:%M %Z")
+        if row["eligible_at"] and row["eligible_at"] < row["expires_at"]:
+            notice["retry_local"] = datetime.fromisoformat(row["eligible_at"]).astimezone(eastern).strftime("%Y-%m-%d %H:%M %Z")
+        notices.append(notice)
     return {
-        "enabled": bool(
-            db.execute("SELECT enabled FROM delivery_settings").fetchone()[0]
-        ),
+        "enabled": bool(settings["enabled"]),
         "channel": channel,
         "available": _available(channel) and not is_fixture(db),
-        "notices": [
-            dict(r)
-            for r in db.execute(
-                "SELECT * FROM delivery_notices ORDER BY created_at DESC,id LIMIT 60"
-            )
-        ],
+        "notices": notices,
         "attempts": [
             dict(r)
             for r in db.execute(

@@ -1,0 +1,57 @@
+{% set r=impact %}
+{% if r.event_id.startswith('legacy-') %}<p><a href="/events/{{ r.event_id[7:] }}">{{ tr("Open event") }}</a></p>
+{% else %}<p><a href="/monitor/events/{{ r.event_id }}/{{ r.version }}">{{ tr("Open event version {0}", r.version) }}</a></p>{% endif %}
+<h1>{{ tr("Impact research · {0}", r.seed.title) }}</h1>
+{% if r.watch_changes %}<h2>{{ tr("What changed since the last report") }}</h2>
+<ul>{% for change in r.watch_changes %}<li>{{ tr(change.kind) }} · <a href="{{ change.url }}" rel="noreferrer">{{ change.title }}</a>
+{% if change.passage %}<blockquote>{{ change.passage }}</blockquote>{% endif %}
+{% if change.superseded_edition and change.superseded_edition!=r.previous_edition %}<a href="/monitor/impact/{{ change.superseded_edition }}">{{ tr("Report containing the earlier evidence") }}</a>{% endif %}</li>{% endfor %}</ul>
+<p><a href="/monitor/impact/{{ r.previous_edition }}">{{ tr("Read the previous report") }}</a></p>{% endif %}
+<p>{{ tr("Evidence cutoff {0} · {1} linked sources from {2} eligible items · $0 API cost", r.cutoff, r.findings|length, r.examined) }}</p>
+<p><a href="{{ r.seed.url }}" rel="noreferrer">{{ r.seed.title }}</a> {{ tr("· {0} · received {1}", r.seed.source, r.seed.received_at) }}</p>
+{% if r.seed.text %}<blockquote>{{ r.seed.text }}</blockquote>{% endif %}
+<h2>{{ tr("Issuer leads") }}</h2>
+{% for c in r.candidates %}<article><h3>{{ c.name }} ({{ c.ticker }})</h3>
+  <p>{{ c.scope|replace('_',' ') }}{% if c.first_seen_in %} {{ tr("· first named in {0}", c.first_seen_in) }}{% endif %} · {{ c.identity_source }}{% if c.identity_url %} · <a href="{{ c.identity_url }}" rel="noreferrer">{{ tr("Listing record") }}</a>{% endif %}{% if not c.cik %} {{ tr("· issuer CIK unconfirmed") }}{% endif %}</p>
+  {% for k in c.evidence_checks %}<p>{{ tr(k.kind) }}{% if k.qualified %} {{ tr("· qualification present") }}{% endif %} · <a href="{{ k.url }}" rel="noreferrer">{{ k.source_id }}</a></p><blockquote>{{ k.passage }}</blockquote>{% endfor %}
+  <p>{{ c.next_check }}</p></article>{% else %}<p>{{ tr("No listed issuer resolved.") }}</p>{% endfor %}
+<h2>{{ tr("Evidence paths") }}</h2>
+{% for f in r.findings %}<article><h3><a href="{{ f.url }}" rel="noreferrer">{{ f.title }}</a></h3>
+  <p>{{ tr("{0} · {1} → {2} · shared terms {3}", tr('Possible qualification · verify against the event hypothesis') if f.role=='counterevidence' else f.role, f.parent, f.id, f.shared_terms|join(', ')) }}</p>
+  {% if f.link_anchor %}<small>{{ tr("Linked by the expression or identifier “{0}”", f.link_anchor) }}</small>{% endif %}
+  {% if f.text %}<blockquote>{{ f.text }}</blockquote>{% elif f.role=='bibliographic lead' %}<p>{{ tr("Title only. The underlying text and its relevance to this event still need verification.") }}</p>{% endif %}
+  <small>{{ tr("{0} · published {1} · received {2}", f.retention, f.published_at or tr('unknown'), f.received_at) }}</small>
+</article>{% else %}<p>{{ tr("No additional linked source found.") }}</p>{% endfor %}
+<h2>{{ tr("Open questions") }}</h2><ul>{% for g in r.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
+<p>{{ r.next_check }}</p>
+<h2>{{ tr("Follow this research") }}</h2>
+<p>{{ tr("Check newly collected sources for changes to the issuer evidence or qualifications.") }}</p>
+<form method="post" action="/actions/impact-watch">{{ token() }}
+  <input type="hidden" name="edition" value="{{ r.edition }}">
+  <input type="hidden" name="enabled" value="{{ '0' if watch and watch.active else '1' }}">
+  <button type="submit">{{ tr("Stop following research") if watch and watch.active else tr("Follow research evidence") }}</button>
+</form>
+{% if watch and watch.active %}
+  {% if watch.checked_at %}<p>{{ tr("Last checked {0}", watch.checked_at) }}</p>{% endif %}
+  {% if watch.edition and watch.edition!=r.edition %}<p><a href="/monitor/impact/{{ watch.edition }}">{{ tr("Open latest followed report") }}</a></p>{% endif %}
+  {% if not delivery_enabled %}<p><a href="/status">{{ tr("External notifications are off. Review notices on this desk.") }}</a></p>{% endif %}
+  {% if issuer_watch.issuers or issuer_watch.enabled %}
+  <h3>{{ tr("Public disclosures from issuers outside your watchlists") }}</h3>
+  <p>{{ tr("Check free public filings and available official issuer feeds for the companies listed here.") }}</p>
+  <ul>{% for company in issuer_watch.issuers %}<li>{{ company.name }} ({{ company.ticker }}) · CIK {{ company.cik }}</li>{% endfor %}</ul>
+  {% if not issuer_watch.sec_contact %}<p>{{ tr("An SEC contact is needed to collect EDGAR filings.") }}</p>{% endif %}
+  <form method="post" action="/actions/impact-issuer-watch">{{ token() }}
+    <input type="hidden" name="edition" value="{{ r.edition }}">
+    <input type="hidden" name="enabled" value="{{ '0' if issuer_watch.enabled else '1' }}">
+    <button type="submit">{{ tr("Stop collecting these issuer disclosures") if issuer_watch.enabled else tr("Collect these issuer disclosures") }}</button>
+  </form>
+  {% endif %}
+{% endif %}
+<form method="post" action="/actions/impact-recheck">{{ token() }}
+  <input type="hidden" name="edition" value="{{ r.edition }}">
+  <button type="submit">{{ tr("Recheck this event for new evidence") }}</button>
+</form>
+<details><summary>{{ tr("Research budget and search log") }}</summary>
+  <p>{{ tr("{0} source limit · {1} · {2} public lookups", r.budget, r.stop|replace('_',' '), r.requests|length) }}</p>
+  {% for q in r.requests %}<p>{{ tr("{0} · {1} · {2} · {3} · {4} results · {5} {6}", q.source, q.intent, q.query, q.status, q.count, q.finished, q.detail or '') }}</p>{% endfor %}
+</details>

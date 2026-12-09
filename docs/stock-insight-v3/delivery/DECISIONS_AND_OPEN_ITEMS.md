@@ -1,6 +1,6 @@
 # Decisions, defaults and open items
 
-Version 3.2, 20 November 2026. This file prevents research possibilities from silently becoming build requirements. This revision changes development guidance in D16 and adds a launch runbook; the product and architecture remain those of Version 3.1.
+Version 3.2, 20 November 2026, updated with D18 on 25 November and D19–D20 on 4 December 2026. The original handoff revised development guidance in D16 and added the launch runbook.
 
 ## 1. Accepted direction
 
@@ -23,6 +23,9 @@ Version 3.2, 20 November 2026. This file prevents research possibilities from si
 | D15 | No silent paid fallback or privilege expansion | Account access is observed, spending/access choices explicit |
 | D16 | Astra Extra High as the initial development recommendation | Prioritize reasoning over speed while reconciling interacting contracts; High for bounded implementation, Ultra for broad independent audits/reviews, Sol Medium for economical routine work; check actual client/account access; separate runtime configuration |
 | D17 | Authority is per list and separate from transport | External membership remains external through manual/file/API changes; a future native list is a deliberate adoption/copy with lineage |
+| D18 | Design a separate read-only comparison of proposed portfolio changes (25 November 2026) | The owner requested portfolio-level risk analysis. Use an explicitly selected portfolio snapshot, one calculation method per comparison and existing integrations where they cover the inputs. D08 continues to govern watchlist ingestion. [Design and acceptance example](../design/PORTFOLIO_ANALYSIS.md) |
+| D19 | Monitor the accepted watchlists and, when separately configured, the identities of actual holdings (4 December 2026) | The owner requested free-source monitoring with optional read-only positions. D08 continues to govern list ingestion. The separate positions adapter retains nonzero contract identities in the private workspace. It requires an explicitly selected account. Public feeds, rules and the local inbox work with the model off. New API spending defaults to zero. [Implementation, account checks and measured coverage](../../acceptance/monitoring-phase1.md) |
+| D20 | Investigate selected public event versions on demand (4 December 2026) | Store a bounded search, dated passages, issuer leads and follow-up conditions in the existing question library. Research can include companies outside the watchlist. Local membership stays private during public lookup. Freeze the evidence and distinguish historical replay from open retrieval. [Deployed operation](../../acceptance/monitoring-personal-desktop.md) · [Architecture and evaluation](../../acceptance/event-impact-architecture-verification.md) |
 
 ## 2. Configuration defaults, not hard product requirements
 
@@ -57,9 +60,11 @@ The user confirmed that the laptop is primarily for testing and initial use, wit
 
 Setup choices—selected source list, companies/themes, reporting times, actual subscriptions, backup path and eventual server target—can be collected when actionable. Do not halt independent coding for a preference questionnaire. Read [model and effort](MODEL_AND_EFFORT.md) before starting development; actual model availability is checked in the chosen Codex client.
 
+The D18 comparison runs through the CLI, personal desktop MCP and local Portfolio page. Whole-market archives support private watchlist analysis. The Wealthfolio and PortfoliosLab read routes require a configured account for live integration validation.
+
 ## 5. Explicitly deferred
 
-Automatic broker API activation pending its documented conditions; portfolio analytics; trade execution; two-way watchlist synchronization; adapters for every platform; native authoritative-list adoption; public remote MCP endpoint/tunnel; multiple runtime hosts; rich real-time market feeds; predictive strategy validation; generalized tool installation; vector/graph databases; multi-user product hosting. The single-server deployment profile is planned, not in this deferred-feature list; its actual commissioning occurs when the user selects the target and access.
+Automatic broker API activation pending its documented conditions; trade execution; two-way watchlist synchronization; adapters for every platform; native authoritative-list adoption; public remote MCP endpoint/tunnel; multiple runtime hosts; rich real-time market feeds; predictive strategy validation; generalized tool installation; vector/graph databases; multi-user product hosting. The single-server deployment profile is planned, not in this deferred-feature list; its actual commissioning occurs when the user selects the target and access.
 
 ## 6. Decision amendment template
 

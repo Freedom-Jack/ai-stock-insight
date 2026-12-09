@@ -7,16 +7,37 @@ import secrets
 import sqlite3
 import tempfile
 import unittest
+from base64 import b64encode
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from stockinsight import assistant, assistant_mcp, db, desktop_mcp, replay, replay_client
+from stockinsight import assistant, assistant_events, assistant_mcp, db, desktop_mcp, launcher, replay, replay_client
 
 
 class Scope(unittest.TestCase):
+    def test_personal_discovery_does_not_migrate_the_running_desk(self):
+        with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, LOCALAPPDATA=scratch, DEV_DATA_ROOT=""):
+            personal = desktop_mcp.personal_directory()
+            path = personal / "research.sqlite3"
+            for version in (15, 16):
+                with self.subTest(version=version), patch.object(assistant_mcp, "token", return_value=b"test-only"):
+                    with patch.object(db, "migrations", return_value=db.migrations()[:version]):
+                        with closing(db.connect(path, fixture=False)) as old:
+                            assistant.configure(old)
+                    with desktop_mcp.workspace_connection(personal, personal=True, inspect_only=True) as inspector:
+                        data = assistant_mcp.rpc(inspector, "tools/list", {})
+                        self.assertTrue(data["tools"])
+                        self.assertIn("jobs", assistant_mcp.health(inspector))
+                        self.assertEqual(inspector.execute("PRAGMA query_only").fetchone()[0], 1)
+                    with self.assertRaisesRegex(ValueError, "Restart the personal"):
+                        with desktop_mcp.workspace_connection(personal, personal=True):
+                            self.fail("A new worker entered the older live desk")
+                    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as unchanged:
+                        self.assertEqual(unchanged.execute("SELECT max(version) FROM migrations").fetchone()[0], version)
+
     def test_personal_manifest_selects_only_the_current_users_existing_live_desk(self):
-        with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, LOCALAPPDATA=scratch):
+        with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, LOCALAPPDATA=scratch, DEV_DATA_ROOT=""):
             personal = desktop_mcp.personal_directory()
             path = personal / "research.sqlite3"
             with self.assertRaises(sqlite3.OperationalError):
@@ -30,7 +51,7 @@ class Scope(unittest.TestCase):
                 assistant.configure(conn)
             with self.assertRaisesRegex(ValueError, "Windows user's personal"):
                 desktop_mcp.package(other, personal=True)
-        with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, LOCALAPPDATA=scratch):
+        with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, LOCALAPPDATA=scratch, DEV_DATA_ROOT=""):
             personal = desktop_mcp.personal_directory()
             with closing(db.connect(personal / "research.sqlite3", fixture=False)) as conn:
                 assistant.configure(conn)
@@ -56,6 +77,56 @@ class Scope(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt" and importlib.util.find_spec("mcp"), "requires Windows DPAPI and fiscal extra")
 class DesktopTransport(unittest.IsolatedAsyncioTestCase):
+    async def test_personal_manifest_discovers_and_subscribes_to_events_through_its_desk(self):
+        from mcp import ClientSession, McpError, StdioServerParameters, types
+        from mcp.client.stdio import stdio_client
+        from stockinsight.web import application
+        from tests.test_insight_web import served
+
+        with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, DEV_DATA_ROOT=scratch):
+            directory = desktop_mcp.personal_directory()
+            path = directory / "research.sqlite3"
+            with closing(db.connect(path)) as conn:
+                assistant.configure(conn)
+            assistant_mcp.token(path, create=True)
+            root = desktop_mcp.package(directory, personal=True)
+            manifest = root / "plugins/stock-insight/.mcp.json"
+            launch = json.loads(manifest.read_text(encoding="utf-8"))["mcpServers"]["stock-insight"]
+            async with stdio_client(StdioServerParameters(**launch, env={"DEV_DATA_ROOT": scratch})) as (r, w), ClientSession(r, w) as session:
+                async def event(method, params):
+                    request = types.Request[dict, str](method=method, params=params)
+                    return await session.send_request(request, types.Result)
+
+                self.assertEqual((await session.initialize()).capabilities.events, {})
+                self.assertIn("monitor_health", {tool.name for tool in (await session.list_tools()).tools})
+                catalog = await event("events/list", {})
+                self.assertEqual([(item["name"], item["delivery"]) for item in catalog.events],
+                                 [("research.requested", ["webhook"]), ("alert.qualified", ["webhook"])])
+                route = {"mode": "webhook", "url": "https://chatgpt.com/isolated-desktop-test"}
+                params = {"name": "research.requested", "arguments": {}, "delivery": route}
+                signed = {**params, "delivery": {**route, "secret": "whsec_" + b64encode(secrets.token_bytes(32)).decode()}}
+                with self.assertRaisesRegex(McpError, "Open the Personal Stock Insight desk"):
+                    await event("events/subscribe", signed)
+
+                def echo_challenge(url, keys, sub, ident, body):
+                    self.assertEqual((url, body["type"]), (route["url"], "verification"))
+                    return json.dumps({"challenge": body["challenge"]}).encode()
+
+                with (served(lambda port: application(path, port, "isolated-test")) as port,
+                      launcher.background_session(directory, port, "isolated-test"),
+                      patch.object(assistant_events, "_post", side_effect=echo_challenge) as receiver,
+                      closing(db.connect(path)) as desk):
+                    with self.assertRaises(McpError) as invalid:
+                        await event("events/subscribe", params)
+                    self.assertEqual(invalid.exception.error.code, -32015)
+                    self.assertEqual(assistant_mcp.status(desk)["subscriptions"], 0)
+                    first = await event("events/subscribe", signed)
+                    self.assertEqual((await event("events/subscribe", signed)).id, first.id)
+                    self.assertEqual(assistant_mcp.status(desk)["subscriptions"], 1)
+                    self.assertEqual(receiver.call_count, 1)
+                    await event("events/unsubscribe", params)
+                    self.assertEqual(assistant_mcp.status(desk)["subscriptions"], 0)
+
     async def test_manifest_claim_research_and_follow_up(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -81,9 +152,10 @@ class DesktopTransport(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "plugin is disabled"):
                 await replay_client.request({**config, "enabled": False}, "monitor_health", {})
             async with stdio_client(StdioServerParameters(**launch)) as (r, w), ClientSession(r, w) as session:
-                await session.initialize()
+                self.assertNotIn("events", (await session.initialize()).capabilities.model_dump(exclude_none=True))
                 tools = {t.name for t in (await session.list_tools()).tools}
-                self.assertEqual(tools, assistant_mcp.TOOLS.keys() - {"capture_public"})
+                self.assertEqual(tools, (assistant_mcp.TOOLS.keys() - {"capture_public"}) | {
+                    "search_questions","read_question","ask_about_question","list_question_requests","answer_question_request"})
 
                 async def call(name, **args):
                     result = await session.call_tool(name, args)

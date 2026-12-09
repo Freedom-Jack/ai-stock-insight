@@ -1,0 +1,33 @@
+{% set sample=selected.sample %}{% set alt=selected.trade %}{% set measured=selected.measured %}
+<p class="standfirst">{% if trade==item.get('focus_trade',0) %}{{ item.summary }}{% else %}{{ tr("{0} · {1} · {2} change in average loss", selected.requested_trade.name, sample.label, selected.label) }}{% endif %}</p>
+<div class="scenario-layout"><div>
+<p>{{ tr("{0} · {1} positions ·", sample.model|replace('_',' ')|capitalize, sample.positions) }}
+{% if sample.unit=='weight' %}{{ tr("100% modeled weight") }}{% else %}{{ tr("{0} modeled capital", money(sample.capital,sample,'amount')) }}{% endif %}</p>
+<form class="tools trade-control" action="{{ path }}"><input type="hidden" name="units" value="{{ units }}"><input type="hidden" name="scenario" value="{{ selected.edition }}">
+{% if sample.trades %}<label>{{ tr("Proposed trade") }} <select name="trade">{% for a in sample.trades %}<option value="{{ loop.index0 }}" {% if trade==loop.index0 %}selected{% endif %}>{{ a.name }}</option>{% endfor %}</select></label><button>{{ tr("Compare trade") }}</button>{% endif %}</form>
+<div class="chart-title"><h2>{{ tr('Change in average daily loss') if sample.trades else tr('Average daily loss') }}</h2>
+{% if sample.unit!='weight' %}<nav class="tabs" aria-label="{{ tr("Measurement units") }}"><a href="{{ path }}?trade={{ trade }}&amp;scenario={{ selected.edition }}&amp;units=amount" aria-current="{{ 'true' if units=='amount' else 'false' }}">{{ sample.currency }}</a><a href="{{ path }}?trade={{ trade }}&amp;scenario={{ selected.edition }}&amp;units=capital" aria-current="{{ 'true' if units=='capital' else 'false' }}">{{ tr("% of model") }}</a></nav>{% endif %}
+</div>
+{% for c in charts if c.sample.historical %}<a class="plotrow" aria-current="{{ 'true' if c.edition==selected.edition else 'false' }}" href="{{ path }}?scenario={{ c.edition }}&amp;trade={{ trade }}&amp;units={{ units }}#sample">
+<span>{{ c.sample.label }}</span><span class="axis" aria-hidden="true">{% if c.value is not none %}<span class="bar {{ 'plus' if c.value>=0 else '' }}" style="width:{{ c.width }}%"></span>{% endif %}</span><b>{{ c.label }}</b></a>
+{% else %}<p>{{ tr("No historical sample in this edition.") }}</p>{% endfor %}
+{% if sample.trades %}<p class="muted">{{ tr("Left of zero means less loss. Right of zero means more loss.") }}</p>{% endif %}
+{% for c in charts if not c.sample.historical %}{% if loop.first %}<h3>{{ tr("Assumed shock ranges") }}</h3>{% endif %}
+<p><a href="{{ path }}?scenario={{ c.edition }}&amp;trade={{ trade }}&amp;units={{ units }}#sample">{{ c.sample.label }} · {{ c.label }}</a></p>{% endfor %}
+</div><aside class="scenario-aside">
+<section class="focusbox" id="sample"><h3>{{ sample.label }}</h3>
+{% if sample.historical %}<p>{{ tr("{0} sampled sessions · market cutoff {1}", sample.dates|length, item.as_of[:10]) }}</p>
+{% else %}<p>{{ sample.scenario.assumption }}</p>{% endif %}
+{% if sample.baseline %}{% set b=sample.baseline %}<p><strong>{{ tr("Baseline coverage") }}</strong> {{ tr("·\n{0} of {1} positions · {2} of the model.", sample.positions-(b.missing|length), sample.positions, money(b.covered_amount,sample,'capital')) }}
+{% if sample.historical %} {{ tr("Covered positions lost {0} on average in the sample.", money(b.covered_loss,sample,units)) }}{% endif %}</p>
+{% if alt %}<p><strong>{{ tr("Trade coverage") }}</strong> · {% if measured.missing %}{{ tr("Missing {0}. The full trade difference is unavailable.", measured.missing|join(', ')) }}{% else %}{{ tr("All changed positions are covered. The incremental loss uses only the positions changed by this trade.") }}{% endif %}</p>{% endif %}
+{% if b.missing %}<details><summary>{{ tr("Inspect excluded positions ({0})", b.missing|length) }}</summary><ul>{% for symbol in b.missing %}<li>{{ symbol }} · {{ sample.coverage_notes.get(symbol,{}).get('reason','Missing input for this scenario.') }}</li>{% endfor %}</ul></details>{% endif %}
+{% else %}<p>{{ tr("The benchmark has missing returns. It could not establish a comparable set of worst days.") }}</p><p>{{ sample.benchmark_missing|join(', ') }}</p>{% endif %}</section>
+{% if sample.dates %}<details><summary>{{ tr("Inspect sample days") }}</summary><div class="scroll"><table><thead><tr><th>{{ tr("Session") }}</th><th>{{ tr("Benchmark return") }}</th><th>{{ tr("Baseline covered loss") }}</th>{% if alt %}<th>{{ tr("Trade loss change") }}</th>{% endif %}</tr></thead><tbody>
+{% for day in sample.dates %}<tr><th>{{ day }}</th><td>{{ '%.2f%%'|format(100*sample.benchmark_returns[day]) }}</td><td>{{ money(sample.baseline.daily_covered_loss.get(day),sample,units) }}</td>{% if alt %}<td>{{ money((measured.daily_loss or {}).get(day),sample,units,true) }}</td>{% endif %}</tr>{% endfor %}</tbody></table></div></details>{% endif %}
+{% if measured and measured.contributions %}<details><summary>{{ tr("Inspect {0} contributors", tr('trade') if alt else tr('baseline')) }}</summary><table><thead><tr><th>{{ tr("Position") }}</th><th>{{ tr("Loss contribution") }}</th></tr></thead><tbody>
+{% for symbol,v in measured.contributions|dictsort %}<tr><th>{{ symbol }}</th><td>{% if sample.historical %}{{ money(v,sample,units,true) }}{% else %}{{ tr("{0} to {1}", money(v[0],sample,units,true), money(v[1],sample,units,true)) }}{% endif %}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
+<p class="muted">{{ tr("Return basis · {0}", sample.return_basis) }}</p><a class="text-action" href="#followups">{{ tr("Ask about this scenario ↓") }}</a>
+</aside></div>
+{% if item.sections.recheck is defined %}{% set r=item.sections.recheck %}<p><a href="/questions/{{ item.question }}/{{ r.edition }}">{{ tr("Open the comparison before this recheck") }}</a>{% if r.positions_changed %} {{ tr("· Positions changed: {0}", r.positions_changed|join(', ')) }}{% endif %}{% if r.new_or_revised_evidence %} {{ tr("· {0} new or revised relationships", r.new_or_revised_evidence|length) }}{% endif %}{% if r.retired_evidence %} {{ tr("· {0} retired relationships", r.retired_evidence|length) }}{% endif %}</p>{% endif %}
+{% if note %}<details><summary>{{ tr("Original analysis") }}</summary><div style="white-space:pre-wrap">{{ note }}</div></details>{% endif %}

@@ -5,7 +5,7 @@ import json
 import secrets
 from datetime import datetime, timedelta
 
-from . import delivery, evidence, exposure, goals, methods, supplier, universe
+from . import assessment, delivery, evidence, exposure, goals, guidance, market_statements, methods, monitor_research, supplier, universe
 from .db import instant, is_fixture, now, uid, write
 
 SCHEMA = """
@@ -37,6 +37,8 @@ CREATE TABLE assistant_interruptions(
 """
 
 PUBLIC = {
+    *market_statements.ROUTES,
+    monitor_research.ORIGIN,
     "issuer",
     "issuer_news",
     "msft_release",
@@ -81,34 +83,53 @@ def _item(db, job_id):
                       WHERE d.id=? AND p.ended_at IS NULL""",
         (row["dispatch_id"],),
     ).fetchone()
-    if not plan or row["instrument_id"] not in {i["id"] for i in goals.listings(db, plan["scope"])}:
+    if not plan or row["instrument_id"] not in {i["id"] for i in goals.research_subjects(db, plan["scope"])}:
         raise ValueError("This research scope is no longer active.")
     return row
 
 
-def enqueue(db, work, stamp):
+def enqueue(db, work, stamp, *, clock=now):
     """Freeze the host method at discovery, then hand off the unaccepted dispatch."""
-    v = db.execute(
-        "SELECT event_id,kind FROM event_versions WHERE id=?", (work["event_version_id"],)
-    ).fetchone()
+    v = db.execute("SELECT event_id,kind FROM event_versions WHERE id=?", (work["event_version_id"],)).fetchone()
     focus = "expectations" if "earnings" in v["kind"] else "exposure"
     method = methods.event_report(
         db,
         work["event_version_id"],
         goal_id=work["goal_id"],
         instrument_id=work["instrument_id"],
+        objective=work["objective"],
         focus=focus,
         request_key=work["id"],
     )
+    question = work["objective"]
+    if v["kind"] in monitor_research.KINDS:
+        instructions = ("Verify the frozen event passage and report the observed facts, the source and its time, "
+                        "and the main uncertainty.")
+        if v["kind"] in (monitor_research.NEWS, monitor_research.DISCLOSURE):
+            instructions += (" Check the linked original issuer or SEC publication where available. "
+                             "Identify any claim supported only by a media report. For enforcement news, verify the "
+                             "agency source and identify who was charged or made subject to the decision.")
+        elif v["kind"] == monitor_research.PRICE:
+            instructions += " Treat the market observation as a condition to investigate, not as evidence of its cause."
+        instructions += (" After writing back the research, report verified material changes in the user's main chat "
+                         "with the case reference. If the impact is uncertain, state what is known and what remains open.")
+        question = f'{method["title"]}. {instructions} {question}'
     with write(db) as seq:
+        from . import proactive
+        finished = clock()
+        if not proactive._eligible_work(db, work, finished):
+            return
         changed = db.execute(
             """UPDATE goal_dispatch SET state='awaiting_assistant',detail='Awaiting assistant research'
-                           WHERE id=? AND state='running' AND lease_id=?""",
-            (work["id"], work["lease_id"]),
+                           WHERE id=? AND state='running' AND lease_id=? AND lease_until>?
+                           AND EXISTS(SELECT 1 FROM goal_plans p WHERE p.id=plan_id AND p.ended_at IS NULL)""",
+            (work["id"], work["lease_id"], finished),
         ).rowcount
         if not changed:
             return
         related = supplier.incident_events(db, work["event_version_id"]) or [v["event_id"]]
+        from . import issuer_news
+        related = list(dict.fromkeys([*related, *issuer_news.related_release_events(db, work["event_version_id"])]))
         placeholders = ",".join("?" for _ in related)
         previous = db.execute(
             f"""SELECT j.case_id,j.id FROM assistant_jobs j JOIN goal_dispatch d ON d.id=j.dispatch_id
@@ -129,7 +150,7 @@ def enqueue(db, work, stamp):
             )
         db.execute(
             """INSERT INTO assistant_jobs(id,case_id,dispatch_id,instrument_id,event_id,method_id,request_key,
-                   question,cutoff,frozen_seq,state,created_at,parent) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?)""",
+                   question,cutoff,frozen_seq,state,created_at,parent,guidance) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
             (
                 work["id"],
                 case,
@@ -138,16 +159,18 @@ def enqueue(db, work, stamp):
                 v["event_id"],
                 method["id"],
                 work["id"],
-                "Investigate this observation and its relevance to the watched listing.",
+                question,
                 stamp,
                 seq,
                 now(),
                 previous["id"] if previous else None,
+                json.dumps(guidance.interpret(work["objective"], origin="standing_goal",
+                                              method_version=method["method"], goal_ref=work["plan_id"])),
             ),
         )
 
 
-def follow_up(db, case_id, question, request_key):
+def follow_up(db, case_id, question, request_key, *, reading_request=None):
     if not isinstance(question, str) or not 5 <= len(question.strip()) <= 1500:
         raise ValueError("Supply a research question of 5 to 1500 characters.")
     if not isinstance(request_key, str) or not 1 <= len(request_key) <= 120:
@@ -172,7 +195,7 @@ def follow_up(db, case_id, question, request_key):
         ident = uid("follow")
         db.execute(
             """INSERT INTO assistant_jobs(id,case_id,dispatch_id,instrument_id,event_id,method_id,request_key,
-                    question,cutoff,frozen_seq,state,created_at,parent) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?)""",
+                    question,cutoff,frozen_seq,state,created_at,parent,guidance) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
             (
                 ident,
                 case_id,
@@ -186,25 +209,40 @@ def follow_up(db, case_id, question, request_key):
                 seq,
                 now(),
                 base["id"],
+                json.dumps(_guidance(db, base, question=question)),
             ),
         )
+        if reading_request:
+            db.execute("INSERT INTO question_case_requests VALUES(?,?)", (reading_request,ident))
         return {"job_id": ident, "case_id": case_id}
 
 
-def recover(db, job_id=None):
-    """Fence an expired assistant and retain its delivery receipts before redispatch."""
-    stamp = now()
-    row = db.execute(
-        """SELECT id FROM assistant_jobs WHERE state='running' AND lease_until<=?
-                     AND (? IS NULL OR id=?) ORDER BY lease_until LIMIT 1""",
-        (stamp, job_id, job_id),
+def _stalled_job(db, stamp, job_id, check_unclaimed):
+    claim_deadline = instant((datetime.fromisoformat(stamp) - timedelta(minutes=10)).isoformat())
+    return db.execute(
+        """SELECT j.* FROM assistant_jobs j WHERE (? IS NULL OR j.id=?) AND (
+             (j.state='running' AND j.lease_until<=?) OR
+             (? AND j.state='pending' AND EXISTS (
+                 SELECT 1 FROM assistant_events e JOIN assistant_subscriptions s ON s.id=e.sub_id
+                 WHERE e.job_id=j.id AND s.expires>? AND e.state='accepted' AND e.accepted_at<=?
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM assistant_subscriptions s LEFT JOIN assistant_events e
+                      ON e.sub_id=s.id AND e.job_id=j.id
+                 WHERE s.expires>? AND (e.job_id IS NULL OR e.state IN ('pending','sending') OR e.accepted_at>?)
+             ))
+           ) ORDER BY coalesce(j.lease_until,j.created_at) LIMIT 1""",
+        (job_id, job_id, stamp, check_unclaimed, stamp, claim_deadline, stamp, claim_deadline),
     ).fetchone()
+
+
+def recover(db, job_id=None, *, check_unclaimed=False):
+    """Retain receipts and redispatch an abandoned or unclaimed assignment within a fixed limit."""
+    stamp = now()
+    row = _stalled_job(db, stamp, job_id, check_unclaimed)
     if not row:
         return
     with write(db):
-        job = db.execute(
-            "SELECT * FROM assistant_jobs WHERE id=? AND state='running' AND lease_until<=?", (row[0], stamp)
-        ).fetchone()
+        job = _stalled_job(db, stamp, row["id"], check_unclaimed)
         if not job:
             return
         attempt = db.execute(
@@ -223,12 +261,49 @@ def recover(db, job_id=None):
             "UPDATE assistant_jobs SET state=?,owner=NULL,lease_until=NULL WHERE id=?", (state, job["id"])
         )
         if state == "failed" and job["dispatch_id"] == job["id"]:
+            detail = ("Assistant repeatedly did not claim after the platform accepted delivery"
+                      if job["state"] == "pending" else "Assistant lease expired three times")
             db.execute(
-                """UPDATE goal_dispatch SET state='failed',detail='Assistant lease expired three times'
-                       WHERE id=? AND state='awaiting_assistant'""",
-                (job["id"],),
+                """UPDATE goal_dispatch SET state='failed',detail=? WHERE id=? AND state='awaiting_assistant'""",
+                (detail, job["id"]),
             )
     return job["id"]
+
+
+def _guidance(db, job, *, question=None):
+    if question is None and job["guidance"]:
+        return json.loads(job["guidance"])
+    plan = db.execute("SELECT plan_id FROM goal_dispatch WHERE id=?", (job["dispatch_id"],)).fetchone()
+    method = db.execute("SELECT method FROM method_reports WHERE id=?", (job["method_id"],)).fetchone()
+    origin = "user_followup" if question is not None or job["id"] != job["dispatch_id"] else "standing_goal"
+    # Legacy jobs stored a host-authored instruction in the question column.
+    if question is None and origin == "standing_goal":
+        question = db.execute("SELECT objective FROM goal_plans WHERE id=?", (plan[0],)).fetchone()[0]
+    result = guidance.interpret(question or job["question"], origin=origin, method_version=method[0], goal_ref=plan[0])
+    if question is not None and job["guidance"]:
+        guidance.carry_context(result, json.loads(job["guidance"]), job["id"])
+    return result
+
+
+def _frozen_comparisons(method):
+    """Use only public typed inputs the assigned event method qualified before release."""
+    body = method["body"]
+    expectations = {e["id"]: e for e in body.get("expectations", []) if e["pre_event"]}
+    by_role = {}
+    for calc in body["calculations"]:
+        expected = expectations.get(calc.get("expectation_id"))
+        if not expected or expected["kind"] not in ("issuer_guidance", "street_consensus", "pre_release_estimate", "model_estimate"):
+            continue
+        if expected["kind"] != expected["fact"].get("role") or calc.get("source_passage_ids") != [
+            body["event"]["source_ref"], expected["source_ref"]
+        ]:
+            continue
+        pair = {"actual": body["event"]["source_ref"], "baseline": expected["source_ref"],
+                "expectation_id": expected["id"], "baseline_role": expected["kind"]}
+        if body.get("preliminary_ref"):
+            pair["preliminary_ref"] = body["preliminary_ref"]
+        by_role.setdefault(expected["kind"], {})[expected["source_ref"]] = pair
+    return [next(iter(choices.values())) for choices in by_role.values() if len(choices) == 1]
 
 
 def claim(db, job_id, worker_key):
@@ -253,16 +328,36 @@ def claim(db, job_id, worker_key):
             (stamp, owner, until, job_id),
         )
     method = methods.export(db, row["method_id"])
+    from . import question_worker
+    reading_context = question_worker.context(db, job_id)
+    previous = None
+    if row["parent"]:
+        previous = db.execute("SELECT result FROM assistant_jobs WHERE id=? AND state='accepted'", (row["parent"],)).fetchone()
+    prior_refs = []
+    if previous:
+        for p in json.loads(previous["result"])["citations"]:
+            try:
+                _passage(db, row, p["id"])
+            except ValueError:
+                continue
+            prior_refs.append(p["id"])
     return {
         "job_id": job_id,
         "case_id": row["case_id"],
         "state": "running",
         "label": profile(db)["label"],
         "question": row["question"],
+        "guidance": _guidance(db, row),
         "cutoff": row["cutoff"],
         "event": method["title"],
         "event_passage": method["body"]["event"]["source_ref"],
+        **({"verified_watchlist_mentions": method["body"]["verified_watchlist_mentions"],
+            "research_checks": method["body"]["next_observations"]}
+           if "verified_watchlist_mentions" in method["body"] else {}),
+        "frozen_comparisons": _frozen_comparisons(method),
         "parent": row["parent"],
+        "prior_passage_ids": prior_refs,
+        **({"reading_context": reading_context} if reading_context else {}),
     }
 
 
@@ -298,6 +393,8 @@ def _passage(db, job, ref):
     p = evidence.get(db, subject, ref, job["cutoff"], fixture=is_fixture(db), commit_seq=job["frozen_seq"])
     if p["origin"] not in PUBLIC:
         raise ValueError("Passage outside the public research scope.")
+    if p.get("financial") and not evidence.still_supported(db, p, job["cutoff"]):
+        raise ValueError("Financial input superseded. Read the eligible edition.")
     public = {
         k: p[k]
         for k in (
@@ -319,6 +416,8 @@ def _passage(db, job, ref):
     }
     if p["origin"] == "usgs_earthquake":
         public["supporting_sources"] = supplier.public_links(db, ref)
+    if p["origin"] in market_statements.ROUTES:
+        public.update(market_statements.citation(p))
     return public
 
 
@@ -348,7 +447,22 @@ def read(db, job_id, worker_key, passage_id):
 def compare(db, job_id, worker_key, current, baseline):
     with write(db):
         job = _authorize(db, job_id, worker_key)
-        result = evidence.compare(_passage(db, job, current), _passage(db, job, baseline), "period_trend")
+        a, b = _passage(db, job, current), _passage(db, job, baseline)
+        if b.get("financial") and b["financial"].get("role") != "actual":
+            method = methods.export(db, job["method_id"])
+            pair = next((p for p in _frozen_comparisons(method) if (current, baseline) == (p["actual"], p["baseline"])), None)
+            if not pair:
+                raise ValueError("Select an attributable expectation frozen for this event and reporting basis.")
+            boundary = methods._release_boundary(_current_event(db, job), a)
+            result = evidence.compare_current({**a, "published_at": boundary}, b, "actual_vs_expectation")
+            result.update(expectation_id=pair["expectation_id"], event_version_id=method["event_version_id"])
+            if pair.get("preliminary_ref"):
+                result["preliminary_ref"] = pair["preliminary_ref"]
+            band = methods.issuer_range(result, b)
+            if band:
+                result["issuer_range"] = band
+        else:
+            result = evidence.compare_current(a, b, "period_trend")
         db.executemany(
             "INSERT OR IGNORE INTO assistant_reads VALUES(?,?)", [(job_id, current), (job_id, baseline)]
         )
@@ -356,16 +470,16 @@ def compare(db, job_id, worker_key, current, baseline):
             "INSERT OR IGNORE INTO assistant_calculations VALUES(?,?,?,?,?)",
             (uid("calc"), job_id, current, baseline, json.dumps(result)),
         )
-        ident = db.execute(
-            "SELECT id FROM assistant_calculations WHERE job_id=? AND current_ref=? AND baseline_ref=?",
+        stored = db.execute(
+            "SELECT id,result FROM assistant_calculations WHERE job_id=? AND current_ref=? AND baseline_ref=?",
             (job_id, current, baseline),
-        ).fetchone()[0]
-        return {"receipt": ident, **result}
+        ).fetchone()
+        return {"receipt": stored["id"], **json.loads(stored["result"])}
 
 
 def accept(db, job_id, worker_key, passage_ids, calculation_ids, hypothesis, alternative, next_check):
     for field in (hypothesis, alternative, next_check):
-        if not isinstance(field, str) or not 8 <= len(field.strip()) <= 600:
+        if not isinstance(field, str) or (field != "" and not 8 <= len(field.strip()) <= 600):
             raise ValueError("Supply a bounded conditional interpretation, alternative and next check.")
     if (
         not all(
@@ -388,6 +502,8 @@ def accept(db, job_id, worker_key, passage_ids, calculation_ids, hypothesis, alt
         ):
             return json.loads(row["result"])
         job = _authorize(db, job_id, worker_key)
+        if any(guidance.guarantees_price_move(text) for text in (hypothesis, alternative)):
+            raise ValueError("A future price move requires a conditional interpretation grounded in the observed evidence.")
         method = methods.export(db, job["method_id"])
         if method["body"]["event"]["source_ref"] not in passage_ids:
             raise ValueError("Include the observed event's source.")
@@ -401,28 +517,63 @@ def accept(db, job_id, worker_key, passage_ids, calculation_ids, hypothesis, alt
             ).fetchone()
             if not calc or not {calc["current_ref"], calc["baseline_ref"]} <= set(passage_ids):
                 raise ValueError("Cite both inputs to each calculation from this job.")
-            calculations.append({"receipt": ref, **json.loads(calc["result"])})
+            value = json.loads(calc["result"])
+            if value.get("preliminary_ref") and value["preliminary_ref"] not in passage_ids:
+                raise ValueError("Read and cite the earlier preliminary disclosure for this release comparison.")
+            calculations.append({"receipt": ref, **value})
         cited = [_passage(db, job, ref) for ref in passage_ids]
+        guide = _guidance(db, job)
+        direct = False
+        if job["id"] != job["dispatch_id"] and guide["task_mode"] == "lookup" and len(calculations) == 1:
+            intent = assessment.objective(job["question"])
+            listing = universe.instrument(db, job["instrument_id"])
+            facts = {p["id"]: p["financial"] for p in cited}
+            calc = calculations[0]
+            direct = (calc["kind"] == "period_trend" and calc["input_ids"][0] == method["body"]["event"]["source_ref"]
+                      and assessment._scope_supported(job["question"], listing) and len(intent.metrics) == 1
+                      and not intent.checks and bool(intent.trend) and not intent.operation)
+            if direct:
+                pair = [facts[ref] for ref in calc["input_ids"]]
+                direct = (all(evidence.supports_actual(f, listing["cik"]) for f in pair)
+                          and assessment._fits_trend(pair, intent.trend) and intent.bindings_complete
+                          and not intent.latest_requirements
+                          and all(any(assessment.matches_requirement(f, intent, m, t) for f in pair)
+                                  for m, t in intent.requirements))
+        if not all((hypothesis, alternative, next_check)) and (not direct or any((hypothesis, alternative, next_check))):
+            raise ValueError("Supply a bounded conditional interpretation, alternative and next check.")
         body = {
             "case_id": job["case_id"],
             "job_id": job_id,
             "label": profile(db)["label"],
             "title": method["title"],
             "question": job["question"],
+            "guidance": guide,
             "cutoff": job["cutoff"],
-            "status": "partial",
+            "status": "complete" if direct else "partial",
             "summary": next(p["text"] for p in cited if p["id"] == method["body"]["event"]["source_ref"]),
             "hypothesis": hypothesis,
             "alternative": alternative,
-            "next_observations": [next_check],
-            "gaps": method["body"]["gaps"],
+            "next_observations": [next_check] if next_check else [],
+            "gaps": [] if direct else method["body"]["gaps"],
             "citations": cited,
             "calculations": calculations,
             "parent": job["parent"],
             "exposures": [],
         }
-        if calculations:
-            c = calculations[0]
+        if direct:
+            body["event_research_gaps"] = method["body"]["gaps"]
+        if "verified_watchlist_mentions" in method["body"]:
+            body["verified_watchlist_mentions"] = method["body"]["verified_watchlist_mentions"]
+        for c in calculations:
+            if c["kind"] == "actual_vs_expectation":
+                label = c["baseline_role"].replace("_", " ") + (" midpoint" if c.get("issuer_range") else "")
+                body["summary"] += f" Reported {c['metric']} differed from frozen {label} by {c['difference']} {c['unit']}."
+                if c.get("issuer_range"):
+                    body["summary"] += " " + c["issuer_range"]["description"]
+                if c.get("preliminary_ref"):
+                    p = next(p for p in cited if p["id"] == c["preliminary_ref"])
+                    body["summary"] += f" Earlier preliminary disclosure ({p['published_at']}): {p['text']}"
+                continue
             body["summary"] += (
                 f" {c['metric'].capitalize()} changed from {c['baseline_value']} to "
                 f"{c['current_value']} {c['unit']} ({c['percent_change']}%)."
@@ -465,16 +616,19 @@ def accept(db, job_id, worker_key, passage_ids, calculation_ids, hypothesis, alt
             if demo and body["gaps"]
             else "A cited investigation is ready in your private desk."
         )
-        notice = delivery.enqueue(
-            db,
-            key="assistant:" + job_id,
-            title=title,
-            message=detail,
-            report_path="/goals/reports/" + job["dispatch_id"],
-            at=finished,
-        )
+        from .question_sources import from_assistant
+        edition=from_assistant(db,job_id)
+        from . import question_worker
+        if question_worker.finish(db,job_id,edition,hypothesis or body["summary"]):
+            return body
+        if db.execute("SELECT attention FROM question_editions WHERE edition=?",(edition,)).fetchone()[0]=="quiet":
+            return body
         if job["id"] == job["dispatch_id"]:
-            db.execute("INSERT INTO goal_report_delivery VALUES(?,?,?)", (job_id, notice, job_id))
+            from . import proactive
+            proactive.notify_report(db, job_id, finished, key="assistant:" + job_id, title=title, message=detail)
+        else:
+            delivery.enqueue(db, key="assistant:" + job_id, title=title, message=detail,
+                             report_path="/goals/reports/" + job["dispatch_id"], at=finished)
         return body
 
 
@@ -490,6 +644,7 @@ def case(db, case_id):
             {
                 "job_id": j["id"],
                 "state": j["state"],
+                "guidance": _guidance(db, j),
                 "cutoff": j["cutoff"],
                 "started_at": j["started_at"],
                 "accepted_at": j["accepted_at"],

@@ -1,4 +1,4 @@
-"""Foreground, opt-in checks of named public sources for active watchlist listings."""
+"""Foreground checks of watchlist sources and operator-selected schedules."""
 
 import json
 import logging
@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta
 
-from . import events, evidence, issuer_news, providers, sources_calendar, supplier, universe
+from . import events, evidence, issuer_news, market_statements, providers, sec_directory, sources_calendar, supplier, universe
 from .db import connect, instant, is_fixture, now, uid, write
 
 SCHEMA = """
@@ -38,6 +38,10 @@ HORIZON = timedelta(days=14)
 DISPATCH_GRACE = timedelta(minutes=10)
 LEASE = timedelta(minutes=3)
 INTERVALS = (60, 240, 720, 1440, 10080)
+
+
+def intervals(provider):
+    return (market_statements.INTERVAL_MINUTES, *INTERVALS) if provider in market_statements.ROUTES else INTERVALS
 
 
 def _stamp(value, delta=timedelta()):
@@ -121,7 +125,7 @@ def configure(db, instrument_id, provider, interval_minutes, enabled, *, at=None
         provider not in sources_calendar.ROUTE_LABELS
         or type(enabled) is not bool
         or type(goal_managed) is not bool
-        or interval_minutes not in INTERVALS
+        or interval_minutes not in intervals(provider)
     ):
         raise ValueError("Choose a named source and supported interval.")
     stamp = instant(at or now())
@@ -182,11 +186,18 @@ def configure(db, instrument_id, provider, interval_minutes, enabled, *, at=None
         return version
 
 
+ACTIVE_SCHEDULES = f"""SELECT s.* FROM monitor_schedules s WHERE s.enabled AND s.superseded_at IS NULL
+                      AND (s.instrument_id='{universe.MARKET_SUBJECT}' OR EXISTS(SELECT 1 FROM source_memberships m
+                                 WHERE m.instrument_id=s.instrument_id AND m.status='active'))"""
+
+
 def _due(db, stamp):
     return db.execute(
-        """SELECT EXISTS(SELECT 1 FROM monitor_occurrences WHERE status='pending' AND scheduled_at<=?)
+        f"""WITH active AS ({ACTIVE_SCHEDULES})
+               SELECT EXISTS(SELECT 1 FROM monitor_occurrences o JOIN active s ON s.id=o.schedule_id
+                             WHERE o.status='pending' AND o.scheduled_at<=?)
                OR EXISTS(SELECT 1 FROM monitor_occurrences WHERE status='running' AND lease_until<=?)
-               OR EXISTS(SELECT 1 FROM monitor_schedules WHERE enabled AND superseded_at IS NULL AND expand_from<=?)""",
+               OR EXISTS(SELECT 1 FROM active WHERE expand_from<=?)""",
         (stamp, stamp, _stamp(stamp, HORIZON - timedelta(days=1))),
     ).fetchone()[0]
 
@@ -200,9 +211,7 @@ def _claim(db, stamp):
                WHERE status='running' AND lease_until<=?""",
             (stamp, stamp),
         )
-        for schedule in db.execute(
-            "SELECT * FROM monitor_schedules WHERE enabled AND superseded_at IS NULL"
-        ):
+        for schedule in db.execute(ACTIVE_SCHEDULES):
             if schedule["expand_from"] <= _stamp(stamp, HORIZON - timedelta(days=1)):
                 _expand(db, schedule, stamp)
             _age(db, schedule, stamp, catch_up=True)
@@ -211,17 +220,21 @@ def _claim(db, stamp):
         ).fetchone():
             return None
         occurrence = db.execute(
-            """SELECT o.id,s.instrument_id,s.provider,a.schedule_id AS managed FROM monitor_occurrences o JOIN monitor_schedules s ON s.id=o.schedule_id
+            f"""SELECT o.id,s.instrument_id,s.provider,a.schedule_id AS managed
+               FROM monitor_occurrences o JOIN ({ACTIVE_SCHEDULES}) s ON s.id=o.schedule_id
                LEFT JOIN goal_auto_sources a ON a.schedule_id=s.id
-               WHERE o.status='pending' AND o.scheduled_at<=? AND s.enabled AND s.superseded_at IS NULL
+               WHERE o.status='pending' AND o.scheduled_at<=?
                ORDER BY o.scheduled_at,o.id LIMIT 1""",
             (stamp,),
         ).fetchone()
         if occurrence:
             if occurrence["managed"]:
                 from . import goals
-                if (occurrence["instrument_id"],occurrence["provider"]) not in goals.desired_sources(db,goals.active(db)):
-                    db.execute("""UPDATE monitor_occurrences SET status='cancelled',finished_at=?,detail='Standing-goal coverage changed'
+                item = universe.instrument(db, occurrence["instrument_id"])
+                recommended = sources_calendar.recommended(item, fixture=is_fixture(db))
+                if (occurrence["provider"] not in recommended
+                        and (item["id"], occurrence["provider"]) not in goals.desired_sources(db, goals.active(db))):
+                    db.execute("""UPDATE monitor_occurrences SET status='cancelled',finished_at=?,detail='Watchlist source coverage changed.'
                                   WHERE id=?""",(stamp,occurrence["id"]))
                     return None
             db.execute(
@@ -246,20 +259,22 @@ def _capture(db, listing, provider):
     }
 
 
-def _observe(db, listing, provider, doc_id):
+def _observe(db, listing, provider, doc_id, *, checked_at=None):
     """Record only explicit occurred dates supplied by these known source adapters."""
+    if provider in ("sec_index","sec_operating","cma_cases","amd_ir"):
+        return  # Accessions were published atomically with the successful source receipt.
     if provider == "issuer_news":
         issuer_news.observe(db, listing["id"], doc_id)
         return
-    if provider in sources_calendar.CALENDARS or provider == "cma_news":
-        sources_calendar.observe(db, listing["id"], provider, doc_id)
+    if provider in sources_calendar.PROJECTED_ROUTES:
+        sources_calendar.observe(db, listing["id"], provider, doc_id, checked_at=checked_at)
         return
     rows = db.execute(
-        """SELECT p.id,p.financial,d.origin,d.published_at,d.source_url FROM evidence_passages p
+        """SELECT p.id,p.text,p.financial,p.locator,d.origin,d.published_at,d.source_url FROM evidence_passages p
            JOIN documents d ON d.id=p.document_id WHERE d.id=? AND d.instrument_id=? ORDER BY p.locator,p.id""",
         (doc_id, listing["id"]),
     )
-    seen = set()
+    groups = {}
     for row in rows:
         if row["origin"] == provider and provider == "sec_filing":
             kind, day, accession = "filed_disclosure", row["published_at"], None
@@ -276,25 +291,67 @@ def _observe(db, listing, provider, doc_id):
                 continue
         else:
             continue
-        if not day or (day, accession) in seen:
-            continue
-        seen.add((day, accession))
-        exists = db.execute(
-            """SELECT 1 FROM event_versions e JOIN evidence_passages p ON p.id=e.source_ref
-               JOIN documents d ON d.id=p.document_id WHERE e.instrument_id=? AND e.kind=? AND e.occurred_at=?
-               AND d.origin=? AND d.source_url=? AND json_extract(p.financial,'$.accession') IS ? LIMIT 1""",
-            (listing["id"], kind, day, provider, row["source_url"], accession),
+        if day:
+            groups.setdefault((kind, day, accession, row["source_url"]), []).append(row)
+    for (kind, day, accession, url), current in groups.items():
+        previous = db.execute(
+            """SELECT e.id,e.occurred_at,p.document_id FROM event_versions e
+               JOIN evidence_passages p ON p.id=e.source_ref JOIN documents d ON d.id=p.document_id
+               WHERE e.instrument_id=? AND e.kind=? AND e.state='occurred' AND d.origin=? AND d.source_url=?
+                 AND json_extract(p.financial,'$.accession') IS ?
+               ORDER BY e.commit_seq DESC LIMIT 1""",
+            (listing["id"], kind, provider, url, accession),
         ).fetchone()
-        if not exists:
+        if previous and previous["document_id"] == doc_id:
+            continue
+        changed = current
+        if previous:
+            older = db.execute(
+                """SELECT text,financial,locator FROM evidence_passages WHERE document_id=?
+                   AND json_extract(financial,'$.accession') IS ?""",
+                (previous["document_id"], accession),
+            )
+            prior_values = {_event_value(provider, p) for p in older}
+            changed = [p for p in current if _event_value(provider, p) not in prior_values]
+            if not changed and previous["occurred_at"] == day:
+                # The SEC projection rolls older quarters out of its bounded window.
+                if provider == "sec" or prior_values == {_event_value(provider, p) for p in current}:
+                    continue
+        with write(db) as seq:
+            latest = db.execute(
+                """SELECT id FROM documents WHERE instrument_id=? AND origin=? AND source_url=?
+                   ORDER BY commit_seq DESC LIMIT 1""", (listing["id"], provider, url),
+            ).fetchone()
+            if latest[0] != doc_id:
+                continue
+            # The release concerns its latest retained reporting period. Its earlier cells
+            # remain available as comparison inputs, including a correction to a baseline.
+            source = max(current, key=lambda p: json.loads(p["financial"] or "{}").get("period_end", ""))
+            prior = previous["id"] if previous else None
+            if prior is None and kind == "earnings_release":
+                from . import methods
+                prior = methods.prepared_release(db, listing, source["id"], day)
             events.append_event(
                 db,
                 listing["id"],
                 kind=kind,
                 state="occurred",
-                source_ref=row["id"],
+                source_ref=source["id"],
                 precision="day",
                 occurred_at=day,
+                supersedes=prior,
+                _commit_seq=seq,
             )
+
+
+def _event_value(provider, passage):
+    # A byte hash or XBRL array index may change while the cited financials stay identical.
+    if passage["financial"]:
+        return passage["financial"], passage["text"]
+    locator = passage["locator"]
+    if provider == "sec_filing":
+        locator = json.loads(locator)["item"]
+    return locator, passage["text"]
 
 
 def _retry_check(db, occurrence, finished, result):
@@ -333,6 +390,9 @@ def _retry_check(db, occurrence, finished, result):
 
 
 def tick(db, *, at=None, detail=False):
+    from . import backup
+    if backup.inspecting(db):
+        return None
     stamp = instant(at or now())
     occurrence = _claim(db, stamp)
     if not occurrence:
@@ -341,7 +401,7 @@ def tick(db, *, at=None, detail=False):
         listing = universe.instrument(db, occurrence["instrument_id"])
         result = _capture(db, listing, occurrence["provider"])
         if result.get("status") == "ok" and result.get("document_id"):
-            _observe(db, listing, occurrence["provider"], result["document_id"])
+            _observe(db, listing, occurrence["provider"], result["document_id"], checked_at=instant(at or now()))
     except (ValueError, OSError, sqlite3.Error):
         result = {
             "status": "unavailable",
@@ -379,15 +439,19 @@ def tick(db, *, at=None, detail=False):
     return state
 
 
-def run_foreground(path, stop_event):
+def run_foreground(path, stop_event, *, independent_delivery=False):
     """Run bounded source, investigation and notification operations on the foreground owner's connection."""
-    from . import agenda, assistant, assistant_events, delivery, memory, proactive, server_profile
+    from . import agenda, assistant, assistant_events, backup, customer_research, delivery, forecast_review, forecast_sources, impact_watch, listing_directory, memory, proactive, question_sync, question_worker, server_profile
 
     with closing(connect(path)) as db:
         while not stop_event.is_set():
+            if backup.inspecting(db):
+                stop_event.wait(1)
+                continue
             busy = False
-            tasks = (delivery.tick, assistant_events.tick) if assistant.profile(db)["replay_clock"] else (
-                delivery.tick, tick, supplier.tick, proactive.tick, assistant_events.tick, memory.tick, agenda.tick)
+            tasks = (delivery.tick, forecast_review.tick, question_worker.tick, assistant_events.tick) if assistant.profile(db)["replay_clock"] else (
+                *((delivery.tick,) if not independent_delivery else ()), listing_directory.tick, sec_directory.tick, tick, supplier.tick, proactive.tick, assistant_events.tick,
+                impact_watch.tick, customer_research.tick, forecast_review.tick, forecast_sources.tick, question_worker.tick, memory.tick, agenda.tick, question_sync.tick)
             for task in tasks:
                 if stop_event.is_set():
                     break
@@ -452,15 +516,16 @@ def dashboard(db, *, at=None):
         return [dict(row) for row in db.execute(sql, args)]
 
     schedules = rows(
-        """SELECT s.*,i.ticker,i.raw_label,i.listing_exchange,
+        """SELECT s.*,i.ticker,i.raw_label,i.listing_exchange,a.schedule_id IS NOT NULL AS automatic,
            EXISTS(SELECT 1 FROM source_memberships m WHERE m.instrument_id=i.id AND m.status='active') AS active_listing
-           FROM monitor_schedules s JOIN instruments i ON i.id=s.instrument_id WHERE s.superseded_at IS NULL
+           FROM monitor_schedules s JOIN instruments i ON i.id=s.instrument_id
+           LEFT JOIN goal_auto_sources a ON a.schedule_id=s.id WHERE s.superseded_at IS NULL
            ORDER BY i.raw_label,s.provider"""
     )
     next_checks = rows(
-        """SELECT s.instrument_id,s.provider,i.ticker,i.raw_label,min(o.scheduled_at) AS scheduled_at FROM monitor_occurrences o
-           JOIN monitor_schedules s ON s.id=o.schedule_id JOIN instruments i ON i.id=s.instrument_id
-           WHERE o.status='pending' AND s.superseded_at IS NULL GROUP BY s.id ORDER BY scheduled_at LIMIT 100"""
+        f"""SELECT s.instrument_id,s.provider,i.ticker,i.raw_label,min(o.scheduled_at) AS scheduled_at FROM monitor_occurrences o
+           JOIN ({ACTIVE_SCHEDULES}) s ON s.id=o.schedule_id JOIN instruments i ON i.id=s.instrument_id
+           WHERE o.status='pending' GROUP BY s.id ORDER BY scheduled_at LIMIT 100"""
     )
     history = rows(
         """SELECT o.*, s.instrument_id,s.provider,i.ticker,i.raw_label,c.finished_at AS source_checked_at,
@@ -476,18 +541,19 @@ def dashboard(db, *, at=None):
            WHERE EXISTS(SELECT 1 FROM source_memberships m WHERE m.instrument_id=i.id AND m.status='active')
            ORDER BY p.scheduled_day DESC,p.id"""
     )
-    sourced = """SELECT e.event_id AS id,e.id AS version_id,e.instrument_id,i.ticker,i.raw_label,
+    sourced = f"""SELECT e.event_id AS id,e.id AS version_id,e.instrument_id,i.ticker,i.raw_label,
            CASE WHEN d.origin='issuer_news' THEN p.text WHEN r.title IS NOT NULL THEN r.title
                 WHEN d.origin IN ('usgs_earthquake','tsmc_earthquake_disclosure') THEN d.title
                 WHEN d.origin='supplier_operator_assessment' THEN 'TSMC operational assessment'
                 ELSE e.kind END AS title,e.kind,e.state,
            e.scheduled_start,e.scheduled_end,e.occurred_at,e.precision,e.source_ref,d.title AS provenance,
-           CASE WHEN d.origin IN ('issuer_news','cma_news') THEN json_extract(p.locator,'$.link') ELSE d.source_url END AS source_url,
+           CASE WHEN r.provider IN ('cisa_news','openai_news') THEN r.subject
+                WHEN d.origin IN ('issuer_news','cma_news') THEN json_extract(p.locator,'$.link') ELSE d.source_url END AS source_url,
            r.relevance AS source_relevance,e.source_timezone,d.version_hash,p.text AS excerpt,d.received_at FROM event_versions e
            JOIN instruments i ON i.id=e.instrument_id JOIN evidence_passages p ON p.id=e.source_ref
            JOIN documents d ON d.id=p.document_id LEFT JOIN calendar_reports r ON r.source_ref=e.source_ref WHERE NOT EXISTS(
                SELECT 1 FROM event_versions newer WHERE newer.event_id=e.event_id AND newer.commit_seq>e.commit_seq)
-           AND EXISTS(SELECT 1 FROM source_memberships m WHERE m.instrument_id=i.id AND m.status='active')"""
+           AND (i.id='{universe.MARKET_SUBJECT}' OR EXISTS(SELECT 1 FROM source_memberships m WHERE m.instrument_id=i.id AND m.status='active'))"""
     upcoming = [p for p in plans if p["day"] >= stamp[:10]]
     upcoming.extend(
         rows(
@@ -511,12 +577,20 @@ def dashboard(db, *, at=None):
                   CASE WHEN d.origin='usgs_earthquake' THEN d.received_at END,
                   '') DESC,e.commit_seq DESC LIMIT 60"""
     )
-    active_listings = universe.universe(db)["instruments"]
+    active_listings = universe.active_instruments(db)
+    fixture = is_fixture(db)
+    sec_ready = bool(providers.sec_contact())
+    directory = sec_directory.last_check(db)
+    gaps = []
+    for item in active_listings:
+        reason = sec_directory.issuer_gap(item, sec_ready, directory) if not fixture else None
+        if reason:
+            gaps.append({"instrument_id": item["id"], "label": item["raw_label"], "reason": reason})
     publications = rows(
         """SELECT p.id,p.text,i.ticker,d.title FROM evidence_passages p JOIN documents d ON d.id=p.document_id
                       JOIN instruments i ON i.id=d.instrument_id WHERE d.fixture=? AND EXISTS(SELECT 1 FROM source_memberships m
                       WHERE m.instrument_id=i.id AND m.status='active') ORDER BY d.commit_seq DESC,p.locator LIMIT 100""",
-        (is_fixture(db),),
+        (fixture,),
     )
     return {
         "schedules": schedules,
@@ -526,16 +600,21 @@ def dashboard(db, *, at=None):
         "events": recent,
         "past_plans": [p for p in plans if p["day"] < stamp[:10]][:30],
         "intervals": INTERVALS,
-        "sec_ready": bool(providers.sec_contact()),
+        "sec_ready": sec_ready,
+        "issuer_gaps": gaps,
+        "directory": dict(directory) if directory else None,
+        "directory_url": sec_directory.URL,
+        "route_labels": sources_calendar.ROUTE_LABELS,
         "reports": sources_calendar.coverage(db),
         "publications": publications,
-        "supplier": None if is_fixture(db) else supplier.dashboard(db, stamp),
+        "supplier": None if fixture else supplier.dashboard(db, stamp),
         "comparisons": sources_calendar.report_comparisons(db),
         "routes": [
             {
                 "id": k,
                 "label": label,
-                "items": [i for i in active_listings if is_fixture(db) or sources_calendar.eligible(i, k)],
+                "intervals": intervals(k),
+                "items": [i for i in active_listings if fixture or sources_calendar.eligible(i, k)],
             }
             for k, label in sources_calendar.ROUTE_LABELS.items()
         ],

@@ -149,7 +149,7 @@ class SupplierWatchTest(unittest.TestCase):
             status, html = self.request("/events/" + row["version_id"])
             self.assertEqual(status, 200)
             self.assertIn("Original source", html)
-        self.assertIn("Recent watchlist events", self.request("/today")[1])
+        self.assertIn("Recent watchlist events", self.request("/today?mode=disclosures")[1])
 
         candidate = monitor.dashboard(self.conn, at=second)["supplier"]["review"][0]
         self.assertEqual(candidate["status"], "watch")

@@ -23,9 +23,9 @@ def case_detail(db, case_id):
         raise ValueError("Unknown case")
     item = universe.instrument(db, case["instrument_id"], active=False)
     jobs = [
-        dict(row)
+        {**dict(row), "guidance": json.loads(row["guidance"]) if row["guidance"] else None}
         for row in db.execute(
-            "SELECT id,state,detail,created_at FROM jobs WHERE case_id=? ORDER BY created_at DESC,rowid DESC",
+            "SELECT id,state,detail,created_at,guidance FROM jobs WHERE case_id=? ORDER BY created_at DESC,rowid DESC",
             (case_id,),
         )
     ]
@@ -46,6 +46,12 @@ def case_detail(db, case_id):
         receipts = []
         for r in db.execute("SELECT * FROM receipts WHERE run_id=? ORDER BY commit_seq", (row["run_id"],)):
             receipts.append({**dict(r), "output": json.loads(r["output"])})
+        event_ids = []
+        for assertion in manifest.get("assertions", []):
+            if assertion.get("event_version_id"):
+                event = db.execute("SELECT event_id FROM event_versions WHERE id=?", (assertion["event_version_id"],)).fetchone()
+                if event and event[0] not in event_ids:
+                    event_ids.append(event[0])
         briefs.append(
             {
                 **dict(row),
@@ -53,6 +59,7 @@ def case_detail(db, case_id):
                 "manifest": manifest,
                 "sources": passages,
                 "receipts": receipts,
+                "event_ids": event_ids,
                 "comparisons": [r["output"]["data"].get("calculation",r["output"]["data"]) for r in receipts if r["id"] in accepted_calculations],
             }
         )

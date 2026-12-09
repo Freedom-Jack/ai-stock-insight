@@ -1,0 +1,72 @@
+<!doctype html><html lang="{{ locale }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ item.title if item is defined else tr('Language settings' if screen == 'language' else 'Research questions') }} · Stock Insight</title>
+<style>{% include 'question_style.css' %}{% include 'workspace_style.css' %}{% include 'desktop_workspace.css' %}</style></head><body class="research-reader workspace view-{{ screen }}">
+{% include 'workspace_nav.html' %}
+{% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+<main id="content">
+{% include 'app_update.html' %}
+{% if screen=='language' %}{% include 'language_settings.html' %}
+{% elif screen=='today' %}<h1>{{ tr("Today") }}</h1>{% include 'question_today.html' %}
+{% elif screen=='trial' %}<h1>{{ tr("Design trial") }}</h1><p>{{ tr("The next ten new research outcomes are enrolled automatically. Record whether each deserved an interruption and what you wanted to inspect.") }}</p>
+{% for r in entries %}<article class="entry"><span class="eyeline">{{ tr('Run {0}', r.trial) if r.trial else tr('Earlier feedback') }} · {{ tr(labels[r.attention]) }}</span><h3><a href="{{ r.url }}">{{ r.title }}</a></h3><p>{{ r.summary|truncate(255, false, '…') }}</p><small>{{ tr(r.interruption) if r.interruption else tr('Awaiting your feedback') }}{% if r.inspected %} · {{ r.inspected }}{% endif %}</small></article>{% else %}<p>{{ tr("Waiting for the first new research outcome.") }}</p>{% endfor %}
+{% elif screen in ['library','history'] %}<div class="page-heading"><h1>{{ tr('Research library') if screen=='library' else tr('Run history') }}</h1><a class="text-action" href="{{ '/questions/history' if screen=='library' else '/questions' }}">{{ tr('Run history') if screen=='library' else tr('Research library') }} ↗</a></div>
+{% if screen=='library' %}
+{% if not reader %}<nav class="research-tools" aria-label="{{ tr("Research actions") }}"><a class="primary-link" href="/research/compare">{{ tr("Compare companies") }}</a><a href="/research/new">{{ tr("Ask a question") }}</a><a href="/research/inbox">{{ tr("Reading queue") }}</a></nav>{% endif %}
+<form class="library-search" action="/questions"><input type="hidden" name="collection" value="{{ collection }}"><label>{{ tr("Search by question, company, or finding") }} <input name="q" value="{{ q }}" maxlength="350"></label><button>{{ tr("Search") }}</button></form>
+{% if not reader %}<nav class="collection-tabs" aria-label="{{ tr("Library collections") }}">{% for key,label in [('all','All research'),('review','Needs review'),('comparisons','Comparisons')] %}<a href="/questions?collection={{ key }}&amp;q={{ q|urlencode }}"{% if key==collection %} aria-current="page"{% endif %}>{{ tr(label) }}</a>{% endfor %}</nav>{% endif %}
+{% if comparisons %}<h2>{{ tr("Saved comparisons") }}</h2>{% for c in comparisons %}<a class="saved-row" href="/selection/{{ c.id }}"><b>{{ c.symbols }}</b><span>{{ tr("{0} · Quarter ending near {1} · Saved {2}", c.source_id, c.quarter_end, c.cutoff[:10]) }}</span></a>{% endfor %}{% endif %}{% endif %}
+{% if screen=='library' and items %}<div class="library-columns" aria-hidden="true"><span>{{ tr("Question") }}</span><span>{{ tr("Status") }}</span><span>{{ tr("Updated") }}</span></div>{% endif %}
+{% for u in items %}{% if screen=='library' %}<a class="library-record" href="{{ u.url }}" aria-label="{{ u.title }}"><span class="record-text"><strong>{{ u.title }}</strong><small>{{ u.summary }}</small></span><span class="record-state state-{{ u.attention }}">{{ tr(labels[u.attention]) }}</span><time>{{ u.finished[:10] }}</time></a>{% else %}<article class="entry"><small>{{ tr(labels[u.attention]) }} · {{ u.finished[:10] }}{% if u.label %} · {{ u.label }}{% endif %}</small><h3><a href="{{ u.url }}">{{ u.title }}</a></h3><p>{{ u.summary }}</p></article>{% endif %}{% else %}{% if not comparisons %}<p>{{ tr("No matching results.") }}</p>{% endif %}{% endfor %}
+<nav>{% if page %}<a href="?q={{ q|urlencode }}&amp;collection={{ collection|default('all') }}&amp;page={{ page-1 }}">{{ tr("Previous") }}</a>{% endif %}{% if items|length==30 or comparisons|length==30 %}<a href="?q={{ q|urlencode }}&amp;collection={{ collection|default('all') }}&amp;page={{ page+1 }}">{{ tr("Next") }}</a>{% endif %}</nav>
+{% else %}
+{% set path='/questions/' ~ item.question ~ '/' ~ item.edition %}
+{% if not reader and item.kind=='event_impact' %}<p><a href="/monitor/impact/{{ item.edition }}">{{ tr("Open impact analysis and evidence paths ↗") }}</a></p>{% endif %}
+{% if has_newer %}<p class="edition-notice">{{ tr("Viewing a saved edition.") }} <a href="/questions/{{ item.question }}">{{ tr("Open latest evidence ↗") }}</a></p>{% endif %}
+<div class="eyeline">{{ tr("{0} · As of {1}", tr(labels[item.attention]), item.as_of[:10]) }}{% if item.subjects %} · {{ item.subjects|join(' / ') }}{% endif %}{% if item.label %} · {{ item.label }}{% endif %}</div>
+<h1>{{ item.title.split('?')[0] ~ '?' if item.kind=='portfolio' and '?' in item.title else item.title }}</h1>
+{% if item.kind=='portfolio' %}{% include 'question_portfolio.html' %}
+{% else %}
+<p class="standfirst">{{ item.summary }}</p>
+{% set interpretation=item.sections.get('interpretation',{}) %}
+{% if interpretation.gaps %}<p class="material-gap"><strong>{{ tr("Coverage gap") }}</strong> · {{ interpretation.gaps[0] }}</p>{% endif %}
+{% if item.kind=='trend' %}{% set grid=item.sections.trend %}<h2>{{ tr("Companies by quarter") }}</h2><p>{{ item.summary }}</p>
+<div class="scroll"><table><thead><tr><th>{{ tr("Company") }}</th>{% for p in grid.periods %}<th>{{ p }}</th>{% endfor %}</tr></thead><tbody>
+{% for r in grid.companies %}<tr><th>{{ r.company }}</th>{% for cell in r.cells %}<td>{% if cell.state=='missing' %}{{ tr("Missing source") }}{% else %}<a href="{{ path }}?section={{ cell.passage }}#selected-passage">{{ tr('Mentioned') if cell.state=='mentioned' else tr('Checked · no mention') }}</a>{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+<tfoot><tr><th>{{ tr("Mentioned / checked") }}</th>{% for c in grid.counts %}<td>{{ c.mentioned }} / {{ c.checked }}</td>{% endfor %}</tr></tfoot></table></div>{% endif %}
+<div class="evidence-layout"><div class="evidence-main">
+<h2>{{ tr('Evidence timeline') if item.kind=='timeline' else tr('Evidence and observations') }}</h2>
+{% if item.kind=='timeline' and events|length>1 %}<nav class="milestones" aria-label="{{ tr("Evidence stages") }}">{% for ev in events %}<a href="#stage-{{ ev.item.edition }}"><strong>{{ tr("{0} UTC", ev.item.as_of[11:16]) }}</strong> {{ ev.passages[0].title if ev.passages else ev.item.as_of[:10] }}</a>{% endfor %}</nav>{% endif %}
+{% for ev in events %}<article class="history-item" id="stage-{{ ev.item.edition }}"><div class="eyeline">{{ tr("{0} UTC · {1}", ev.item.as_of[:19]|replace('T',' '), ev.item.label) }}</div><h3>{{ ev.item.title }}</h3>{% if ev.item.summary!=item.summary %}<p>{{ ev.item.summary }}</p>{% endif %}
+{% set interp=ev.item.sections.get('interpretation',{}) %}
+{% if ev.item.sections.question is defined %}<details><summary>{{ tr("Original question") }}</summary><p>{{ ev.item.sections.question.text }}</p></details>{% endif %}
+{% if not loop.last %}<details><summary>{{ tr("Earlier interpretation and coverage") }}</summary>{% endif %}
+{% if interp.hypothesis and interp.hypothesis!=ev.item.summary %}<p><strong>{{ tr("Interpretation") }}</strong> {{ interp.hypothesis }}</p>{% endif %}{% if interp.alternative %}<p><strong>{{ tr("Competing explanation") }}</strong> {{ interp.alternative }}</p>{% endif %}
+{% for p in ev.passages %}<p class="citation-link"><a href="/questions/{{ item.question }}/{{ ev.item.edition }}?section={{ p.section|urlencode }}#selected-passage">{{ p.title }} · {{ p.locator }} <span aria-hidden="true">↗</span></a></p><details><summary>{{ tr("Passage & source history") }}</summary><blockquote>{{ p.text }}</blockquote><small>{{ p.published or tr('Source date unavailable') }}</small>
+{% if p.url and p.url.startswith('https://') %} · <a href="{{ p.url }}" rel="noreferrer">{{ tr("Original source") }}</a>{% endif %} · <a href="/questions/{{ item.question }}/{{ ev.item.edition }}?section={{ p.section }}#followups">{{ tr("Ask about this passage") }}</a>
+{% if p.changes %}<p>{{ tr("Changes at this source location") }}</p><p>{% for tag,part in p.changes %}{% if tag=='del' %}<del>{{ part }}</del>{% elif tag=='ins' %}<ins>{{ part }}</ins>{% else %}{{ part }}{% endif %} {% endfor %}</p>{% endif %}</details>{% endfor %}
+{% for gap in interp.gaps %}<p><strong>{{ tr("Coverage gap") }}</strong> {{ gap }}</p>{% endfor %}
+{% if ev.item.sections.coverage is defined %}<details><summary>{{ tr("Source checks") }}</summary><ul>{% for c in ev.item.sections.coverage.checks %}<li>{{ c.ticker }} · {{ c.provider }} · {{ c.state }}{% if c.receipt %} · {{ c.receipt.finished_at }}{% endif %}</li>{% else %}<li>{{ tr("No successful coverage established.") }}</li>{% endfor %}</ul></details>{% endif %}
+{% if ev.item.next_check %}<p><strong>{{ tr("Next check") }}</strong> {{ ev.item.next_check }}</p>{% endif %}{% if not loop.last %}</details>{% endif %}</article>{% endfor %}
+</div><aside class="evidence-aside" id="selected-passage" tabindex="-1">
+{% if section and item.sections.get(section,{}).get('type')=='passage' %}{% set src=item.sections[section] %}
+<div class="rubric">{{ tr("Selected passage") }}</div><h2>{{ src.title }}</h2><small>{{ src.locator }}</small><blockquote>{{ src.text }}</blockquote>
+{% if src.url and src.url.startswith('https://') %}<p><a href="{{ src.url }}" rel="noreferrer">{{ tr("Open original source ↗") }}</a></p>{% endif %}<a class="text-action" href="#followups">{{ tr("Ask about this passage ↓") }}</a>
+{% else %}<div class="rubric">{{ tr("Source index") }}</div>{% for ev in events|reverse %}{% for p in ev.passages %}<a class="rail-row" href="/questions/{{ item.question }}/{{ ev.item.edition }}?section={{ p.section|urlencode }}#selected-passage"><b>{{ p.title }}</b><span>{{ p.locator }} ↗</span></a>{% endfor %}{% endfor %}
+{% if not events|selectattr('passages')|list %}<p>{{ tr("No source passage in this edition.") }}</p>{% endif %}{% endif %}
+</aside></div>
+{% if not reader and item.subjects %}<p><a href="/portfolio/funding?source={{ item.edition }}">{{ tr("Choose a company for a private portfolio comparison") }}</a></p>{% endif %}
+{% endif %}
+<section id="followups"><h2>{{ tr("Ask about this") }}</h2>
+{% if section %}<p class="muted">{{ selected.sample.label if selected else item.sections[section].title }}{% if selected and selected.requested_trade %} · {{ selected.requested_trade.name }}{% endif %}</p>{% endif %}
+<form method="post" action="/questions/{{ item.question }}/{{ context_edition }}/ask">{{ token() }}<input type="hidden" name="section" value="{{ section }}"><input type="hidden" name="key" value="{{ key }}">{% if selected %}<input type="hidden" name="reading_edition" value="{{ item.edition }}"><input type="hidden" name="units" value="{{ units }}">{% endif %}<label>{{ tr("Question for your assistant") }}<textarea name="prompt" rows="2" minlength="5" maxlength="1500" required></textarea></label><button>{{ tr("Queue follow-up") }}</button></form>
+<details><summary>{{ tr("Continue in a new chat") }}</summary><label>{{ tr("Copy into your research chat") }}<textarea readonly rows="{{ 6 if local_read else 3 }}">{{ tr("Use Stock Insight’s read_question tool with question {0}, edition {1}", item.question, context_edition) }}{% if section %}{{ tr(", section {0}", section) }}{% endif %}{{ tr(". Explain what this evidence changes.") }}{% if local_read %}
+{{ tr("If this chat uses the local Stock Insight checkout, run this saved lookup from the project folder in PowerShell.\n{0}", local_read) }}{% endif %}</textarea></label></details>
+{% if selection_origin %}<p><a href="/selection/{{ selection_origin.selection_id }}?selected={{ selection_origin.instrument_id }}#review">{{ tr("Original frozen comparison, personal reason and review condition") }}</a></p>
+{% elif acquisition_listing %}<p><a href="/companies/{{ acquisition_listing.instrument_id }}#acquisitions">{{ tr("Manage UK decision and transaction closing alerts for this question") }}</a></p>
+{% else %}<details><summary>{{ tr("Notify me when evidence changes") }}</summary><form method="post" action="/questions/{{ item.question }}/{{ context_edition }}/watch">{{ token() }}<input type="hidden" name="key" value="{{ key }}_watch"><input type="hidden" name="section" value="{{ section }}"><label>{{ tr("Evidence to watch for") }}<textarea name="prompt" rows="2" minlength="5" maxlength="1500" required>{{ item.next_check }}</textarea></label><button>{{ tr("Follow this condition") }}</button></form></details>{% endif %}
+{% for r in requests %}<p><strong>{{ tr('Answered') if r.state=='answered' else tr('Watching for evidence') if r.kind=='watch' else tr('Waiting for the research worker') }}</strong> · {{ r.prompt }}{% if r.section %} · <a href="/questions/{{ item.question }}/{{ r.edition }}?section={{ r.section|urlencode }}#{{ 'sample' if item.kind=='portfolio' else 'selected-passage' }}">{{ tr("Selected evidence") }}</a>{% endif %}{% if r.answer %}<br>{{ r.answer }} · <a href="/questions/{{ item.question }}/{{ r.answer_edition }}">{{ tr("Cited edition") }}</a>{% endif %}</p>{% endfor %}</section>
+<details><summary>{{ tr("Edition history") }}</summary><ul>{% for e in editions %}<li><a href="/questions/{{ item.question }}/{{ e.edition }}">{{ e.as_of[:10] }} · {{ e.title }}</a></li>{% endfor %}</ul></details>
+<details><summary>{{ tr('Design trial · run {0}', trial_number) if trial_number else tr('Give feedback on this outcome') }}</summary><form method="post" action="{{ path }}/feedback">{{ token() }}<label>{{ tr("How did you want to receive this?") }}<select name="interruption">{% for choice in ['Wanted a notification','Today was enough','History was enough','Should have surfaced'] %}<option value="{{ choice }}"{% if feedback and feedback.interruption==choice %} selected{% endif %}>{{ tr(choice) }}</option>{% endfor %}</select></label>
+<label>{{ tr("What did you want to inspect next?") }}<input name="inspected" maxlength="500" value="{{ feedback.inspected if feedback else '' }}"></label><button>{{ tr("Save feedback") }}</button></form></details>
+<form method="post" action="{{ path }}/review">{{ token() }}<button>{{ tr("Mark reviewed through this edition") }}</button></form>
+{% endif %}</main></body></html>

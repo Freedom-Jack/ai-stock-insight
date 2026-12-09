@@ -1,0 +1,10 @@
+[
+  {"ticker":"HD","name":"The Home Depot, Inc.","cik":"0000354950","exchange":"NYSE","sic":"5211",
+   "filing":"https://www.sec.gov/Archives/edgar/data/354950/000035495024000152/hd-20240428.htm","filed":"2024-05-21","accession":"0000354950-24-000152",
+   "statement":"Part I, Item 1, Consolidated Statements of Earnings","unit":"USD million",
+   "quarters":[["2024-01-29","2024-04-28","36418","5079"],["2023-01-30","2023-04-30","37257","5551"]]},
+  {"ticker":"LOW","name":"Lowe's Companies, Inc.","cik":"0000060667","exchange":"NYSE","sic":"5211",
+   "filing":"https://www.sec.gov/Archives/edgar/data/60667/000006066724000085/low-20240503.htm","filed":"2024-05-30","accession":"0000060667-24-000085",
+   "statement":"Part I, Item 1, Consolidated Statements of Current Earnings and Accumulated Deficit","unit":"USD million",
+   "quarters":[["2024-02-03","2024-05-03","21364","2653"],["2023-02-04","2023-05-05","22347","3288"]]}
+]

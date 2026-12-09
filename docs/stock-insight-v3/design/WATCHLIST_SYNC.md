@@ -90,6 +90,18 @@ An unexpected destructive diff requires explicit acceptance of that candidate or
 
 On the planned server, accept a manual snapshot through the authenticated private UI or configure a supported read adapter. Do not assume the server can read a laptop-only path or reuse its brokerage session. Research can operate continuously on the last accepted membership while showing the source's last observation and stale state; server uptime does not establish watchlist freshness.
 
+### How an accepted watchlist selects monitoring sources
+
+Each running desk cycle reconciles sources for all active listings, including lists saved before an upgrade. It combines the recommended sources for each listing with sources requested by active goals. The scheduler shares one current schedule per listing and provider. A manual interval or disable takes precedence. A narrow goal still uses its own scope when attributing evidence and preparing reports.
+
+An accepted ticker-only snapshot reuses the local Nasdaq Trader listing directory. A unique exchange match supplies the listing name, venue and available security type without changing the snapshot's identity or order. The issuer lookup checks the SEC directory for eligible listings. An ETF can have a verified exchange listing without a corporate CIK. Unmatched rows retain their original input for clarification. News matching uses the local directory names and verified issuer aliases against public feeds. Market-wide feed checks and qualified first reports can run with zero memberships. [Live delivery acceptance](../../acceptance/2026-12-08-dot-first-reports.md)
+
+Multiple accepted lists can keep the same listing active. Removing its last membership stops dispatch and retires automatic schedules on reconciliation. A later addition restores eligible automatic sources. Manual preferences and past receipts survive. Candidate and rejected snapshots have no effect on collection.
+
+The desk uses named publisher adapters and the existing exchange, currency and issuer checks. With `STOCKINSIGHT_SEC_CONTACT` configured, it also checks the SEC ticker-and-exchange directory when an active Nasdaq or NYSE USD common stock needs issuer lookup or revalidation. It fetches the public directory once per successful 24-hour interval, matches locally by exact ticker and listing exchange, and binds a unique CIK to the existing instrument. New listings reuse the current directory. A failed refresh retains the last successful mapping and retries after at least 15 minutes, subject to the SEC cooldown. A changed or ambiguous match suspends the issuer routes and preserves the original company and evidence history. [SEC company directory](https://www.sec.gov/files/company_tickers_exchange.json) · [EDGAR data APIs](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+
+**Events & monitoring → Source checks** shows automatic and manual schedules, company-source gaps and execution receipts. A market calendar can be scheduled for a listing that still lacks a verified company source. A ticker-only import shows which listing fields can resolve it.
+
 ### Future Stock Insight authority
 
 A later user may choose Stock Insight as the home of a list. Make that an explicit adoption/copy: create a native list from an accepted snapshot, retain lineage and instrument/research IDs, and decide whether to stop using the old external mirror. Do not silently change an external list's authority or reinterpret earlier membership history. Native list editing, outbound provider synchronization and conflict resolution are separate future features; none is required now. Local pins and themes already let research grow without changing external membership.

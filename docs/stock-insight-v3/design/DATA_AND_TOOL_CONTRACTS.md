@@ -114,6 +114,7 @@ All writes enforce authenticated scope and idempotency. Tool names below are imp
 | `compare_financials` | Compatible metric records and comparison definition → deterministic differences and rejected mismatches |
 | `compute_price_context` | Instrument, interval, session, benchmark and price versions → returns/context with delay and adjustment basis |
 | `run_historical_comparison` | Frozen cohort/trigger/outcome specification → sample, exclusions, statistics, sensitivity and limitations |
+| `analyze_portfolio_change` | D18 personal portfolio scope. Private snapshot reference, funded alternatives, scenario and cutoff → baseline loss, each alternative's loss, signed difference, contributions, shared sample and coverage. [Routing, data access and numerical example](PORTFOLIO_ANALYSIS.md) |
 | `record_capability_gap` | Section 7 fields → deduplicated gap and engineering proposal |
 | `propose_research_question` / `propose_method_revision` | Evidence, reason, applicability and trigger → attributed draft; no silent user-policy rewrite |
 | `import_conversation` | User-selected supported export/messages → author-preserving records and candidate extractions |

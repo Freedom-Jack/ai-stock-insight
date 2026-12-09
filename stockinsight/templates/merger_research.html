@@ -1,0 +1,19 @@
+<section id="acquisitions"><h2>{{ tr("Acquisition research") }}</h2>
+{% for deal in deals %}<article>
+<h3>{{ instrument.ticker }} / {{ deal.counterparty }}</h3>
+{% if deal.latest %}<p><a href="/questions/{{ deal.latest.question }}/{{ deal.latest.edition }}">{{ tr("Read the latest version of this question") }}</a> · <a href="/cases/{{ deal.case_id }}">{{ tr("Research case") }}</a></p>{% endif %}
+{% for w in deal.watches %}<p>{{ merger_conditions[w.condition] }} · {% if w.notice %}{{ tr("fulfilled · notice queued") }}{% elif w.fulfilled_by %}{{ tr("already evidenced at adoption · historical") }}{% else %}{{ tr("watching since {0}", w.adopted_at) }}{% endif %}</p>{% endfor %}
+{% if deal.review and deal.review.status in ('pending','unconfirmed') %}<p>{{ deal.review.detail }} {% if deal.review.retry_at %}{{ tr("Next retry {0}.", deal.review.retry_at) }}{% endif %}</p>{% endif %}
+{% for f in deal.facts %}<details><summary>{{ f.published or tr('Date unknown') }} · {{ merger_stages[f.stage] }}</summary>
+<p><a href="{{ f.original }}">{{ f.text }}</a> {{ tr("· {0} · {1} · {2} precision.", f.authority, f.jurisdiction, f.precision) }}</p>
+{% if f.publication_window %}<p>{{ tr("Publication falls within the publisher's local day, from {0} until {1} (exclusive).", f.publication_window[0], f.publication_window[1]) }}</p>{% endif %}
+<p>{{ tr("{0} is a {1}. {2} {3} First held {4}.", instrument.ticker, f.role, f.match_basis, f.provenance, f.received_at) }}</p></details>{% endfor %}
+</article>{% endfor %}
+{% if instrument.source_ids %}<details><summary>{{ tr("Adopt an acquisition question or add an alert condition") }}</summary>
+<form method="post" action="/actions/merger-watch">{{ token() }}<input type="hidden" name="listing" value="{{ instrument.id }}">
+{% if deals %}<label>{{ tr("Transaction") }} <select name="topic"><option value="">{{ tr("Specify the counterparty below") }}</option>
+{% for deal in deals %}<option value="{{ deal.id }}">{{ deal.counterparty }} · {{ deal.cma_path or tr('issuer research') }}</option>{% endfor %}</select></label>{% endif %}
+<label>{{ tr("Counterparty for a new transaction") }} <input name="counterparty" maxlength="160"></label>
+<label>{{ tr("Research question (optional)") }} <input name="question" maxlength="600"></label>
+<label>{{ tr("Notify me when") }} <select name="condition">{% for key,label in merger_conditions.items() %}<option value="{{ key }}">{{ tr(label) }}</option>{% endfor %}</select></label>
+<button>{{ tr("Adopt condition") }}</button></form></details>{% endif %}</section>

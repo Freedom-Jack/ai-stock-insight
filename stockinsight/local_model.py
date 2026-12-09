@@ -17,10 +17,14 @@ import zipfile
 from pathlib import Path
 
 from . import model_sandbox
+from .storage_paths import configured_project_root, desktop_root
 
-ASSET_DIR = (
-    Path(__file__).resolve().parent.parent / ".stockinsight" / "models" / "qwen2.5-0.5b"
-)
+_checkout = Path(__file__).resolve().parents[1]
+if (_checkout / "desktop-release.json").is_file():
+    _data_root = desktop_root()
+else:
+    _data_root = configured_project_root() or _checkout / ".stockinsight"
+ASSET_DIR = _data_root / "models" / "qwen2.5-0.5b"
 REVISION = "9217f5db79a29953eb74d5343926648285ec7e67"
 MODEL = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 MODEL_ID = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"

@@ -1,0 +1,17 @@
+<section><a href="/forecast/new/{{ edition.id }}">{{ tr("Register a fixed-quarter forecast for this group") }}</a>{% if focus %} · <a href="/forecast/new/{{ edition.id }}?scope={{ focus.instrument_id }}">{{ tr("Forecast {0} alone", focus.label) }}</a>{% endif %}
+{% for observation in observations %}<p><a href="/forecast/{{ observation.event }}">{{ tr("Review {0}’s quarterly forecast", observation.label) }}</a></p>{% endfor %}</section>
+{% if edition.margin_comparable is defined %}{% include 'peer_research.html' %}{% else %}
+<p><a href="/universe#peer-selection">{{ tr("Peer comparisons") }}</a></p>
+<h1>{{ tr("Reported quarterly revenue growth") }}</h1>
+<p>{{ tr("{0} · {1} comparable / {2} selected · quarter ending within seven days of {3}.", edition.source_id, edition.comparable, edition.total, edition.quarter_end) }}</p>
+<p>{{ tr("Information held by this workspace at {0}. List accepted {1} · {2} · {3}.", edition.cutoff, edition.accepted_at, edition.snapshot_id, edition.method) }}</p>
+<p>{{ tr("Growth is 100 × (current quarter / prior-year quarter − 1). Each standalone period is 80–100 days, with durations differing by at most seven days. Ranks use unrounded growth; ties share a rank.") }}</p>
+{% for r in edition.rows %}<article><h2>{% if r.rank %}#{{ r.rank }} · {% endif %}{{ r.label }}{% if r.rank %} · {{ r.growth }}%{% endif %}</h2>
+{% if r.gap %}<p>{{ r.gap }}</p>{% else %}
+<table><thead><tr><th>{{ tr("Fiscal period") }}</th><th>{{ tr("Reported revenue") }}</th><th>{{ tr("Evidence") }}</th></tr></thead>
+<tbody>{% for c in [r.current,r.prior] %}<tr><td>{{ c.period_start }} – {{ c.period_end }}</td>
+<td>{{ c.value }} {{ c.unit }}</td><td><a href="{{ c.original_url }}">{{ tr("Original disclosure") }}</a> · {% if c.retention=='full' %}<a href="/sources/{{ r.instrument_id }}/{{ c.document_id }}">{{ tr("Frozen source") }}</a> · {% endif %}{{ c.locator }}<br>
+{{ tr("{0} · published {1} · received {2}", c.provenance, c.public_at or tr('unknown'), c.received_at) }}<br><small>{{ c.accession or '' }} · {{ c.version_hash }}</small></td></tr>{% endfor %}</tbody></table>
+<p>{{ tr("To verify · {0} {1}", r.review, r.next_evidence) }}</p>{% endif %}<p><a href="/portfolio/funding?source={{ edition.id }}&amp;subject={{ r.instrument_id }}">{{ tr("Compare funding for {0}", r.label) }}</a></p></article>{% endfor %}
+<p>{{ tr("These ranks describe reported sales. Testing future returns requires a separate out-of-sample study.") }}</p>
+{% endif %}
