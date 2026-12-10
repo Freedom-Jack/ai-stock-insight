@@ -1,11 +1,18 @@
-"""Private research database, independently versioned from Stockwatch."""
+"""SQLite connections and checksummed migrations for the v1 workspace."""
 
 import hashlib
+import os
 import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
+
+from . import config
+
+
+APPLICATION_ID = 0x53494E31  # SIN1
 
 
 def now():
@@ -29,30 +36,24 @@ def uid(prefix):
 def write(conn):
     conn.execute("BEGIN IMMEDIATE")
     try:
-        seq = conn.execute("INSERT INTO commits(committed_at) VALUES (?)", (now(),)).lastrowid
-        yield seq
+        yield
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
 
 
-FOUNDATION = """
-CREATE TABLE migrations(version INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TEXT NOT NULL);
-CREATE TABLE installation(mode TEXT NOT NULL CHECK(mode IN ('fixture','local_trial')));
-CREATE TABLE commits(seq INTEGER PRIMARY KEY AUTOINCREMENT, committed_at TEXT NOT NULL);
-CREATE TABLE event_versions(
-    id TEXT PRIMARY KEY, event_id TEXT NOT NULL, supersedes TEXT UNIQUE REFERENCES event_versions,
-    instrument_id TEXT NOT NULL REFERENCES instruments(id), kind TEXT NOT NULL, state TEXT NOT NULL,
-    scheduled_start TEXT, scheduled_end TEXT, occurred_at TEXT, source_timezone TEXT,
-    precision TEXT NOT NULL, source_ref TEXT NOT NULL, commit_seq INTEGER NOT NULL REFERENCES commits
-);
-"""
+@cache
+def migrations():
+    folder = Path(__file__).with_name("sql")
+    base = "CREATE TABLE migrations(version INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TEXT NOT NULL);"
+    parts = [base] + [(folder / (name + ".sql")).read_text(encoding="utf-8")
+                      for name in ("watchlists", "research", "monitor", "delivery")]
+    return ("\n".join(parts),)
 
 
 def _apply(conn, script):
-    # executescript() can commit an existing transaction. Execute whole SQL
-    # statements here so every table and the migration stamp share one commit.
+    # executescript implicitly commits. Keep DDL and the migration stamp atomic.
     statement = []
     for char in script:
         statement.append(char)
@@ -63,87 +64,72 @@ def _apply(conn, script):
         raise ValueError("Incomplete schema migration")
 
 
-def migrations():
-    from . import gdelt_recovery, impact_watch, listing_directory, monitor_alerts, monitor_market, monitor_stream
-    from . import customer_research, forecast_review, portfolio_funding
-    from . import agenda, assistant, delivery, evidence, exposure, gaps, goals, journal, memory, methods, monitor, questions, research, sources_calendar, supplier, universe
-    from . import backup, cma_announcements, disclosures, guidance, merger_sources, mergers, priorities, sec_directory, selection, selection_reviews, watch_files
-
-    return [
-        FOUNDATION + universe.SCHEMA + evidence.SCHEMA + research.SCHEMA,
-        universe.IDENTITY_MIGRATION + gaps.MIGRATION,
-        journal.SCHEMA + monitor.SCHEMA,
-        goals.SCHEMA + sources_calendar.SCHEMA + methods.SCHEMA + delivery.SCHEMA,
-        memory.SCHEMA,
-        agenda.SCHEMA,
-        exposure.SCHEMA,
-        goals.LINKED_EVENTS,
-        goals.SHARED_DELIVERY,
-        assistant.SCHEMA,
-        assistant.RECOVERY,
-        supplier.SCHEMA,
-        questions.SCHEMA,
-        questions.CASE_SCHEMA,
-        questions.PASSAGE_SCHEMA,
-        guidance.SCHEMA,
-        sec_directory.SCHEMA,
-        watch_files.SCHEMA + disclosures.SCHEMA + selection.SCHEMA,
-        disclosures.WITNESSES,
-        merger_sources.SCHEMA + mergers.SCHEMA,
-        cma_announcements.SCHEMA,
-        selection_reviews.SCHEMA,
-        priorities.SCHEMA,
-        backup.SCHEMA + watch_files.OBSERVATION_WINDOWS,
-        customer_research.SCHEMA,
-        portfolio_funding.SCHEMA,
-        forecast_review.SCHEMA,
-        forecast_review.RECHECK_RETAINED,
-        delivery.MONITOR_RETRY_SCHEMA,
-        monitor_stream.SCHEMA,
-        monitor_market.SCHEMA,
-        monitor_stream.TIMING,
-        impact_watch.SCHEMA,
-        listing_directory.SCHEMA + monitor_alerts.SCHEMA,
-        monitor_alerts.RECEIPTS,
-        monitor_alerts.WITNESSES,
-        gdelt_recovery.SCHEMA,
-        "ALTER TABLE alert_observed_receipts ADD COLUMN outcome TEXT NOT NULL DEFAULT 'observed' CHECK(outcome IN ('observed','not_received'));",
-    ]
+def _legacy():
+    return ValueError("Unrecognized Stock Insight database. Choose a new v1 data directory.")
 
 
-def connect(path, *, fixture=None):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db = sqlite3.connect(path, isolation_level=None, timeout=5)
-    db.row_factory = sqlite3.Row
+def _guard_file(path):
+    # Reject an old personal DB before SQLite can open it or create WAL sidecars.
     try:
-        db.execute("PRAGMA foreign_keys=ON")
+        with path.open("rb") as source:
+            header = source.read(100)
+    except FileNotFoundError:
+        return
+    if header and (header[:16] != b"SQLite format 3\x00" or
+                   int.from_bytes(header[68:72], "big") != APPLICATION_ID):
+        raise _legacy()
+
+
+@cache
+def _checksum(script):
+    return hashlib.sha256(script.encode("utf-8")).hexdigest()
+
+
+def schema_version(conn):
+    if conn.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+        raise _legacy()
+    rows = conn.execute("SELECT version,sha256 FROM migrations ORDER BY version").fetchall()
+    scripts = migrations()
+    if not rows or len(rows) > len(scripts):
+        raise _legacy()
+    for index, (version, digest) in enumerate(rows, 1):
+        if version != index or digest != _checksum(scripts[index - 1]):
+            raise ValueError("Stock Insight schema checksum mismatch")
+    return len(rows)
+
+
+def connect(path):
+    memory = str(path) == ":memory:"
+    if not memory:
+        path = config.local_path(path)
+        _guard_file(path)
+        config.ensure_workspace(path.parent)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
+    conn = sqlite3.connect(path, isolation_level=None, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys=ON")
+        identifier = conn.execute("PRAGMA application_id").fetchone()[0]
+        current = schema_version(conn) if identifier else 0
         scripts = migrations()
-        db.execute("BEGIN IMMEDIATE")
-        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if tables and "migrations" not in tables:
-            raise ValueError("Choose a separate Stock Insight database")
-        applied = dict(db.execute("SELECT version,sha256 FROM migrations")) if tables else {}
-        if sorted(applied) != list(range(1, len(applied) + 1)) or len(applied) > len(scripts):
-            raise ValueError("Unrecognized database schema version")
-        for version, script in enumerate(scripts, 1):
-            checksum = hashlib.sha256(script.encode()).hexdigest()
-            if version in applied:
-                if applied[version] != checksum:
-                    raise ValueError("Schema checksum mismatch")
-                continue
-            _apply(db, script)
-            db.execute("INSERT INTO migrations VALUES (?,?,?)", (version, checksum, now()))
-        if not tables:
-            db.execute("INSERT INTO installation VALUES (?)", ("fixture" if fixture else "local_trial",))
-        elif fixture is not None and fixture != is_fixture(db):
-            raise ValueError("Select a separate workspace for fixture and live research")
-        db.commit()
-        return db
+        if current < len(scripts):
+            with write(conn):
+                if conn.execute("PRAGMA application_id").fetchone()[0]:
+                    current = schema_version(conn)
+                elif conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                    raise _legacy()
+                conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
+                for index, script in enumerate(scripts[current:], current + 1):
+                    _apply(conn, script)
+                    conn.execute("INSERT INTO migrations VALUES(?,?,?)", (index, _checksum(script), now()))
+        if not memory and conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            raise ValueError("The workspace filesystem must support SQLite WAL")
+        return conn
     except BaseException:
-        db.close()
+        conn.close()
         raise
-
-
-def is_fixture(conn):
-    return conn.execute("SELECT mode FROM installation").fetchone()[0] == "fixture"

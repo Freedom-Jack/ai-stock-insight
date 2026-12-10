@@ -1,6 +1,6 @@
-"""Two named BLS releases from the agency's published iCalendar schedule."""
+"""Shared parser for bounded official iCalendar schedules."""
 
-import json
+
 import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -60,70 +60,3 @@ def event_fields(raw):
                 value,
             )
         yield fields, default_zone
-
-
-def rows(raw, received):
-    entries = {}
-    for fields, default_zone in event_fields(raw):
-        summary = fields.get("SUMMARY", ({}, ""))[1]
-        match = re.fullmatch(
-            r"(Consumer Price Index|Employment Situation)\s+(?:for\s+)?([A-Za-z]+)\s+(20\d{2})",
-            summary.strip(),
-            re.IGNORECASE,
-        )
-        if not match:
-            continue
-        period = datetime.strptime(match[2] + " " + match[3], "%B %Y").strftime("%Y-%m")
-        series = "cpi" if match[1].casefold().startswith("consumer") else "employment"
-        uid = fields.get("UID", ({}, ""))[1]
-        if not uid or len(uid) > 512:
-            raise ValueError("Missing BLS calendar identity.")
-        state = {"CONFIRMED": "confirmed", "TENTATIVE": "tentative", "CANCELLED": "cancelled"}.get(
-            fields.get("STATUS", ({}, "CONFIRMED"))[1]
-        )
-        if not state:
-            raise ValueError("Unrecognized BLS publication status.")
-        start = end = tz = None
-        precision = "unknown"
-        if "DTSTART" in fields and state != "cancelled":
-            start, precision, tz = _time(fields["DTSTART"], default_zone)
-            if "DTEND" in fields:
-                end, end_precision, _ = _time(fields["DTEND"], default_zone)
-                if end_precision != precision or end < start:
-                    raise ValueError("Invalid BLS release interval.")
-                # RFC 5545 DTEND for a date is exclusive, while the desk stores inclusive calendar days.
-                if precision == "day":
-                    end = (datetime.fromisoformat(end) - timedelta(days=1)).date().isoformat()
-                    if end < start:
-                        raise ValueError("Empty all-day BLS release interval.")
-        elif state != "cancelled":
-            raise ValueError("Published BLS release has no scheduled time.")
-        subject = f"bls:{series}:{period}"
-        sequence = int(fields.get("SEQUENCE", ({}, "0"))[1])
-        if not 0 <= sequence <= 2**31 - 1:
-            raise ValueError("Invalid iCalendar sequence.")
-        meta = {
-            "subject": subject,
-            "kind": "inflation_release" if series == "cpi" else "employment_release",
-            "state": state,
-            "precision": precision,
-            "start": start,
-            "end": end,
-            "timezone": tz,
-            "origin": "US Bureau of Labor Statistics",
-            "title": summary,
-            "relevance": "US inflation can change discount-rate assumptions."
-            if series == "cpi"
-            else "US employment informs economic demand and policy expectations.",
-            "uid": uid,
-            "sequence": sequence,
-        }
-        observation = (json.dumps(meta, sort_keys=True), summary, received, None)
-        if subject in entries:
-            old_seq, prior = entries[subject]
-            if sequence < old_seq:
-                continue
-            if sequence == old_seq and observation != prior:
-                raise ValueError("Conflicting BLS calendar observations at the same sequence.")
-        entries[subject] = (sequence, observation)
-    return [row for _, row in entries.values()]

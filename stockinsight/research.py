@@ -1,606 +1,471 @@
-"""Durable on-demand questions, fenced assignments and accepted interpretations."""
+"""Research cases over a frozen view of public evidence, shared by the workbench and MCP."""
 
 import hashlib
-import hmac
 import json
-import re
 import secrets
 from contextlib import nullcontext
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
-from . import assessment, gaps, guidance, universe
-from .assessment import required_checks
-from .db import instant, is_fixture, now, uid, write
-
-METHOD = "sourced_company_review.v3"
+from . import evidence
+from .db import instant, now, uid, write
 
 
-SCHEMA = """
-CREATE TABLE cases(
-    id TEXT PRIMARY KEY, instrument_id TEXT NOT NULL REFERENCES instruments(id), question TEXT NOT NULL,
-    cutoff TEXT, revision INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, commit_seq INTEGER NOT NULL
-);
-CREATE TABLE jobs(
-    id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases, base_revision INTEGER NOT NULL,
-    request_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', commit_seq INTEGER NOT NULL
-);
-CREATE TABLE runs(
-    id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs, generation INTEGER NOT NULL,
-    owner_hash TEXT NOT NULL, request_id TEXT NOT NULL, lease_hash TEXT NOT NULL,
-    started_at TEXT NOT NULL, expires_at TEXT NOT NULL, max_until TEXT NOT NULL,
-    state TEXT NOT NULL, context TEXT NOT NULL, runtime TEXT NOT NULL DEFAULT '{}',
-    commit_seq INTEGER NOT NULL, UNIQUE(job_id,generation)
-);
-CREATE TABLE receipts(
-    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs, tool TEXT NOT NULL,
-    version TEXT NOT NULL, args TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT NOT NULL,
-    status TEXT NOT NULL, output TEXT NOT NULL, commit_seq INTEGER NOT NULL
-);
-CREATE INDEX receipt_run ON receipts(run_id,commit_seq);
-CREATE TABLE capability_gaps(
-    id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases, capability TEXT NOT NULL,
-    status TEXT NOT NULL, impact TEXT NOT NULL, fallback TEXT NOT NULL, remedy TEXT NOT NULL,
-    acceptance_example TEXT NOT NULL, lifecycle TEXT NOT NULL DEFAULT 'open', commit_seq INTEGER NOT NULL,
-    UNIQUE(case_id,capability,status)
-);
-CREATE TABLE gap_attempts(
-    gap_id TEXT NOT NULL REFERENCES capability_gaps, receipt_id TEXT NOT NULL REFERENCES receipts,
-    PRIMARY KEY(gap_id, receipt_id)
-);
-CREATE TABLE briefs(
-    id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases, revision INTEGER NOT NULL,
-    run_id TEXT NOT NULL UNIQUE REFERENCES runs, method TEXT NOT NULL, as_of TEXT NOT NULL,
-    body TEXT NOT NULL, submission_hash TEXT NOT NULL, manifest TEXT NOT NULL, manifest_hash TEXT NOT NULL,
-    commit_seq INTEGER NOT NULL, UNIQUE(case_id,revision)
-);
-CREATE TABLE claim_evidence(
-    brief_id TEXT NOT NULL REFERENCES briefs, ordinal INTEGER NOT NULL, passage_id TEXT NOT NULL,
-    PRIMARY KEY(brief_id,ordinal,passage_id)
-);
-CREATE TABLE brief_calculations(
-    brief_id TEXT NOT NULL REFERENCES briefs, receipt_id TEXT NOT NULL REFERENCES receipts,
-    PRIMARY KEY(brief_id,receipt_id)
-);
-CREATE TABLE reconciliation_drafts(
-    run_id TEXT PRIMARY KEY REFERENCES runs, reason TEXT NOT NULL, body TEXT NOT NULL,
-    commit_seq INTEGER NOT NULL
-);
-CREATE TABLE inbox(
-    brief_id TEXT PRIMARY KEY REFERENCES briefs, created_at TEXT NOT NULL, reviewed_at TEXT,
-    commit_seq INTEGER NOT NULL
-);
-"""
+def _tx(conn):
+    return nullcontext() if conn.in_transaction else write(conn)
 
 
-def encode(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+def _text(value, label, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ValueError(f"Invalid {label}.")
+    return value.strip()
 
 
-def digest(value):
+def _digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _interpret(db, item, question, origin, scenario=None):
-    from . import announcement_research, price_research
+def _listing_cik(conn, instrument_id, cutoff):
+    binding = conn.execute(
+        """SELECT json_extract(m.identity_at_acceptance,'$.cik') FROM watchlist_members m
+        JOIN watchlist_snapshots s ON s.id=m.snapshot_id WHERE m.instrument_id=? AND s.accepted_at<=?
+        ORDER BY s.accepted_at DESC,s.rowid DESC LIMIT 1""", (instrument_id,cutoff)).fetchone()
+    return binding[0] if binding else None
 
-    method = METHOD
-    if not is_fixture(db) and announcement_research.accepts(question, item):
-        method = announcement_research.METHOD
-    elif price_research.accepts(question):
-        method = price_research.METHOD
-    result = guidance.interpret(question, origin=origin, method_version=method)
-    # Present method teaching and test designs immediately. Mixed requests
-    # with financial observations still go through the normal evidence gates.
-    objective = assessment.objective(question)
-    supplied_example = bool(result["scenario_calculations"]) and bool(re.search(
-        r"假设|假想|不计成本|hypothetical|assume|before costs", question, re.I
-    ))
-    result["discussion_only"] = (
-        (result["task_mode"] in ("education", "exploration", "clarification") or supplied_example or result["needs_payoff_inputs"])
-        and bool(result["scope_notes"])
-        and not objective.metrics and not objective.checks and method == METHOD
-        and not re.search(r"财报|营收|股价|买入|卖出|实际收益|backtest (?:it|this) now", question, re.I)
+
+def _scope_at(conn, row, cutoff):
+    item = dict(row)
+    if item["instrument_id"] and not item["issuer_cik"]:
+        item["issuer_cik"] = _listing_cik(conn,item["instrument_id"],cutoff)
+    return item
+
+
+def _schedule(conn, case_id, question, key, cutoff, refs):
+    from .assistant_events import enqueue
+
+    created = now()
+    if cutoff > created:
+        raise ValueError("A research cutoff must be in the past.")
+    scope = conn.execute(
+        "SELECT instrument_id,issuer_cik FROM research_cases WHERE id=?", (case_id,)
+    ).fetchone()
+    scope = _scope_at(conn,scope,cutoff)
+    if not isinstance(refs, (list, tuple)) or len(refs) > 32 or not all(isinstance(ref, str) for ref in refs):
+        raise ValueError("Supply a bounded list of public passage IDs.")
+    for ref in refs:
+        passage = evidence.passage(conn, ref, cutoff=cutoff)
+        if not _belongs(scope, passage) and (passage["instrument_id"] or passage["issuer_cik"]):
+            raise ValueError("Assigned evidence belongs to a different issuer.")
+    job = uid("job")
+    ordinal = conn.execute(
+        "SELECT coalesce(max(ordinal),0)+1 FROM research_jobs WHERE case_id=?", (case_id,)
+    ).fetchone()[0]
+    frozen = conn.execute("SELECT coalesce(max(seq),0) FROM documents").fetchone()[0]
+    conn.execute(
+        """INSERT INTO research_jobs(id,case_id,ordinal,request_key,question,cutoff,
+        frozen_seq,state,created_at) VALUES(?,?,?,?,?,?,?,'pending',?)""",
+        (job, case_id, ordinal, key, question, cutoff, frozen, created),
     )
-    if scenario is not None:
-        result["scenario"] = scenario
-        result["scope_notes"].append(scenario["summary"])
-        if guidance.scenario_question(question, scenario["kind"]) and not objective.metrics and not objective.checks:
-            result["discussion_only"] = True
-            if not result["premises"]:
-                result.update(task_mode="lookup", intervention_level="L0", next_checks=[])
-    return result
-
-
-def _new_job(db, case_id, revision, key, seq, interpretation):
-    job_id = uid("job")
-    db.execute(
-        "INSERT INTO jobs(id,case_id,base_revision,request_key,state,created_at,commit_seq,guidance) "
-        "VALUES (?,?,?,?,?,?,?,?)",
-        (job_id, case_id, revision, key, "discussed" if interpretation["discussion_only"] else "ready",
-         now(), seq, encode(interpretation)),
+    conn.executemany(
+        "INSERT INTO job_passages(job_id,passage_id,assigned) VALUES(?,?,1)",
+        [(job, ref) for ref in dict.fromkeys(refs)],
     )
-    return job_id
+    enqueue(conn, "research.requested", job, {"job_id": job, "case_id": case_id, "label": question})
+    return {"case_id": case_id, "job_id": job}
 
 
-def ask(db, instrument_id, question, *, cutoff=None, request_key=None, scenario=None, _commit_seq=None):
-    if not isinstance(question, str) or not question.strip() or len(question) > 3000:
-        raise ValueError("Enter a research question of 1–3000 characters")
-    cutoff = instant(cutoff) if cutoff else None
-    if cutoff and cutoff > now():
-        raise ValueError("Historical cutoff must have passed")
-    if scenario is not None:
-        from . import scenarios
-        scenario = scenarios.evaluate(scenario)
-    key = request_key or uid("request")
-    with (write(db) if _commit_seq is None else nullcontext(_commit_seq)) as seq:
-        previous = db.execute(
-            "SELECT jobs.id,c.question,c.instrument_id,c.cutoff,jobs.guidance FROM jobs "
-            "JOIN cases c ON c.id=jobs.case_id WHERE request_key=?",
+def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, request_key=None, passage_ids=()):
+    question = _text(question, "question", 2000)
+    key = "ask:" + (_text(request_key, "request key", 256) if request_key is not None else uid("request"))
+    with _tx(conn):
+        old = conn.execute(
+            """SELECT j.*,c.instrument_id,c.issuer_cik FROM research_jobs j JOIN research_cases c
+            ON c.id=j.case_id WHERE j.request_key=?""",
             (key,),
         ).fetchone()
-        if previous:
-            prior = json.loads(previous["guidance"] or "{}")
-            if (tuple(previous)[1:4] != (question, instrument_id, cutoff) or "followup_request" in prior
-                    or prior.get("scenario", {}).get("inputs") != (scenario["inputs"] if scenario else None)):
-                raise ValueError("idempotency_conflict")
-            return previous["id"]
-        item = universe.instrument(db, instrument_id)
-        if item["resolution_status"] == "unclassified":
-            raise ValueError("Classify the instrument before starting stock research")
-        case_id = uid("case")
-        db.execute(
-            "INSERT INTO cases(id,instrument_id,question,cutoff,created_at,commit_seq) VALUES(?,?,?,?,?,?)",
-            (case_id, instrument_id, question, cutoff, now(), seq),
-        )
-        return _new_job(db, case_id, 0, key, seq, _interpret(db, item, question, "user_request", scenario))
-
-
-def continuation(db, case_id, *, request_key=None, expected_revision=None, question=None, scenario=None):
-    if question is not None and (not isinstance(question, str) or not question.strip() or len(question) > 3000):
-        raise ValueError("Enter a follow-up of 1–3000 characters")
-    if scenario is not None:
-        from . import scenarios
-        scenario = scenarios.evaluate(scenario)
-        if question is None:
-            raise ValueError("Enter the question for the revised hypothetical inputs.")
-    with write(db) as seq:
-        case = db.execute("SELECT * FROM cases WHERE id=?", (case_id,)).fetchone()
-        if not case:
-            raise ValueError("Unknown case")
-        if request_key is not None and (type(expected_revision) is not int or expected_revision < 0):
-            raise ValueError("Continuation requires a base revision")
-        key = "continue:" + (request_key or uid("request"))
-        previous = db.execute(
-            "SELECT id,case_id,base_revision,guidance FROM jobs WHERE request_key=?", (key,)
-        ).fetchone()
-        if previous:
-            pinned = json.loads(previous["guidance"] or "{}")
-            if ((previous["case_id"], previous["base_revision"]) != (case_id, expected_revision)
-                    or pinned.get("followup_request") != question
-                    or pinned.get("supplied_scenario_inputs") != (scenario["inputs"] if scenario else None)):
-                raise ValueError("idempotency_conflict")
-            return previous["id"]
-        if expected_revision is not None and case["revision"] != expected_revision:
-            raise ValueError("Case changed. Reload before investigating again.")
-        item = universe.instrument(db, case["instrument_id"])
-        # An explicit change of question persists even if its evidence was
-        # incomplete. Automatic reruns cannot replace that instruction.
-        parent = db.execute(
-            """SELECT id,guidance FROM jobs WHERE case_id=? AND
-               json_extract(guidance,'$.followup_request') IS NOT NULL ORDER BY rowid DESC LIMIT 1""",
-            (case_id,),
-        ).fetchone() or db.execute(
-            """SELECT j.id,j.guidance FROM briefs b JOIN runs r ON r.id=b.run_id
-               JOIN jobs j ON j.id=r.job_id WHERE b.case_id=? AND b.revision=?""",
-            (case_id, case["revision"]),
-        ).fetchone() or db.execute(
-            "SELECT id,guidance FROM jobs WHERE case_id=? ORDER BY rowid LIMIT 1", (case_id,)
-        ).fetchone()
-        prior = json.loads(parent["guidance"] or "{}") if parent else {}
-        active_question = question or prior.get("original_request", case["question"])
-        origin = "user_followup" if question else prior.get("input_origin", "user_request")
-        supplied = scenario["inputs"] if scenario else None
-        if scenario is None and not question:
-            scenario = prior.get("scenario")
-        interpretation = _interpret(db, item, active_question, origin, scenario)
-        guidance.carry_context(interpretation, prior, parent["id"] if parent else None)
-        interpretation["followup_request"] = question
-        if supplied is not None:
-            interpretation["supplied_scenario_inputs"] = supplied
-        return _new_job(db, case_id, case["revision"], key, seq, interpretation)
-
-
-@dataclass(frozen=True)
-class Lease:
-    run_id: str
-    generation: int
-    token: str
-
-
-def _lease(secret, run_id, generation):
-    token = hmac.new(secret.encode(), run_id.encode(), hashlib.sha256).hexdigest()
-    return Lease(run_id, generation, token)
-
-
-def _deadline(seconds):
-    stamp = datetime.now(timezone.utc) + timedelta(seconds=seconds)
-    return instant(stamp.isoformat())
-
-
-def claim(db, job_id, execution_secret, request_id):
-    """Called by the trusted dispatcher. The worker never chooses its identity."""
-    from . import memory, price_research
-
-    with write(db) as seq:
-        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if not job or job["state"] not in ("ready", "leased"):
-            raise ValueError("Job unavailable or already completed")
-        owner = digest(execution_secret)
-        old = db.execute(
-            "SELECT * FROM runs WHERE job_id=? AND generation=?", (job_id, job["generation"])
-        ).fetchone()
-        if old and old["expires_at"] > now():
-            if old["owner_hash"] == owner and old["request_id"] == request_id:
-                return _lease(execution_secret, old["id"], old["generation"])
-            raise ValueError("Job already leased")
-        if db.execute("SELECT 1 FROM runs WHERE state='leased' AND expires_at>?", (now(),)).fetchone():
-            raise ValueError("Another investigation is running. Retry this queued job when it finishes.")
         if old:
-            db.execute("UPDATE runs SET state='expired',commit_seq=? WHERE id=?", (seq, old["id"]))
-        case = db.execute("SELECT * FROM cases WHERE id=?", (job["case_id"],)).fetchone()
-        item = universe.instrument(db, case["instrument_id"])
-        interpretation = (json.loads(job["guidance"]) if job["guidance"] else
-                          _interpret(db, item, case["question"], "user_request"))
-        question = interpretation["original_request"]
-        method = interpretation["method_version"]
-        context = {
-            "instrument": {
-                k: item.get(k)
-                for k in (
-                    "id",
-                    "company_id",
-                    "company_name",
-                    "ticker",
-                    "listing_exchange",
-                    "currency",
-                    "cik",
-                    "resolution_status",
+            assigned = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT passage_id FROM job_passages WHERE job_id=? AND assigned=1", (old["id"],)
                 )
-            },
-            "cutoff": case["cutoff"],
-            "method": method,
-            "base_revision": job["base_revision"],
-            "at_seq": seq,
-            "case_id": case["id"],
-            "question": question,
-            "guidance": interpretation,
-            "required_checks": (
-                ["price_context"] if method == price_research.METHOD else required_checks(question)
-            ),
-            "source_updates": memory.attachments(db,case["id"],job["base_revision"],case["cutoff"]),
-            "dependencies": memory.dependencies(db,case["id"],job["base_revision"]),
-            "prior_research": memory.recall(db, item["id"], case["cutoff"]),
-        }
-        run_id, generation = uid("run"), job["generation"] + 1
-        lease = _lease(execution_secret, run_id, generation)
-        db.execute(
-            "INSERT INTO runs(id,job_id,generation,owner_hash,request_id,lease_hash,started_at,"
-            "expires_at,max_until,state,context,commit_seq) VALUES(?,?,?,?,?,?,?,?,?,'leased',?,?)",
-            (
-                run_id,
-                job_id,
-                generation,
-                owner,
-                request_id,
-                digest(lease.token),
-                now(),
-                _deadline(180),
-                _deadline(900),
-                encode(context),
-                seq,
-            ),
+            }
+            if (
+                old["question"] != question
+                or old["instrument_id"] != instrument_id
+                or (issuer_cik is not None and old["issuer_cik"] != issuer_cik)
+                or (cutoff and old["cutoff"] != instant(cutoff))
+                or assigned != set(passage_ids)
+            ):
+                raise ValueError("Research request key already used for another request.")
+            return {"case_id": old["case_id"], "job_id": old["id"]}
+        if (
+            instrument_id
+            and not conn.execute("SELECT 1 FROM instruments WHERE id=?", (instrument_id,)).fetchone()
+        ):
+            raise ValueError("Unknown research subject.")
+        case_id = uid("case")
+        stamp = now()
+        at = instant(cutoff) if cutoff else stamp
+        if issuer_cik:
+            proven = conn.execute(
+                """SELECT 1 FROM instruments i JOIN watchlist_members m ON m.instrument_id=i.id
+                JOIN watchlists w ON w.active_snapshot_id=m.snapshot_id WHERE i.cik=? AND i.resolution_status='resolved'
+                AND (? IS NULL OR i.id=?)""",
+                (issuer_cik, instrument_id, instrument_id),
+            ).fetchone()
+            if not proven:
+                raise ValueError("Research requires a verified watched issuer.")
+        elif instrument_id:
+            issuer_cik = _listing_cik(conn,instrument_id,at)
+        conn.execute(
+            "INSERT INTO research_cases VALUES(?,?,?,?,?)",
+            (case_id, instrument_id, issuer_cik, question, stamp),
         )
-        db.execute(
-            "UPDATE jobs SET state='leased',generation=?,commit_seq=? WHERE id=?", (generation, seq, job_id)
-        )
-        return lease
+        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else stamp, passage_ids)
 
 
-def authorized(db, lease, *, completed=False):
-    row = db.execute(
-        "SELECT r.*,j.case_id,j.base_revision,j.generation AS current_generation "
-        "FROM runs r JOIN jobs j ON j.id=r.job_id WHERE r.id=?",
-        (lease.run_id,),
+def follow_up(conn, case_id, question, request_key, *, cutoff=None, passage_ids=None):
+    question = _text(question, "question", 2000)
+    key = "follow:" + case_id + ":" + _text(request_key, "request key", 256)
+    with _tx(conn):
+        previous = conn.execute(
+            "SELECT id FROM research_jobs WHERE case_id=? ORDER BY ordinal DESC LIMIT 1", (case_id,)
+        ).fetchone()
+        if not previous:
+            raise ValueError("Unknown case.")
+        old = conn.execute(
+            "SELECT id,question,cutoff FROM research_jobs WHERE request_key=?", (key,)
+        ).fetchone()
+        if old:
+            assigned = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT passage_id FROM job_passages WHERE job_id=? AND assigned=1", (old["id"],)
+                )
+            }
+            if (
+                old["question"] != question
+                or (cutoff and old["cutoff"] != instant(cutoff))
+                or (passage_ids is not None and set(passage_ids) != assigned)
+            ):
+                raise ValueError("Follow-up key already used for another question.")
+            return {"case_id": case_id, "job_id": old["id"]}
+        if passage_ids is None:
+            passage_ids = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT passage_id FROM job_passages WHERE job_id=? AND assigned=1", (previous[0],)
+                )
+            ]
+        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else now(), passage_ids)
+
+
+def list_cases(conn):
+    return [dict(r) for r in conn.execute("SELECT * FROM research_cases ORDER BY created_at DESC,id")]
+
+
+def case(conn, case_id):
+    row = conn.execute("SELECT * FROM research_cases WHERE id=?", (case_id,)).fetchone()
+    if not row:
+        raise ValueError("Unknown case.")
+    jobs = []
+    for job in conn.execute(
+        """SELECT id,ordinal,question,cutoff,state,created_at,accepted_at,result
+        FROM research_jobs WHERE case_id=? ORDER BY ordinal""",
+        (case_id,),
+    ):
+        jobs.append({**dict(job), "result": _result(conn, job) if job["result"] else None})
+    return {**dict(row), "case_id": case_id, "jobs": jobs}
+
+
+def _job(conn, ident):
+    row = conn.execute(
+        """SELECT j.*,c.instrument_id,c.issuer_cik FROM research_jobs j JOIN research_cases c
+        ON c.id=j.case_id WHERE j.id=?""",
+        (ident,),
     ).fetchone()
-    if not row or not secrets.compare_digest(digest(lease.token), row["lease_hash"]):
-        raise ValueError("Assignment denied")
-    if lease.generation != row["generation"] or row["generation"] != row["current_generation"]:
-        raise ValueError("Stale assignment generation")
-    if completed and row["state"] in ("accepted", "partial"):
-        return row
-    if row["state"] != "leased" or row["expires_at"] <= now():
-        raise ValueError("Assignment expired or closed")
-    universe.instrument(db, json.loads(row["context"])["instrument"]["id"])
+    if not row:
+        raise ValueError("Unknown research job.")
+    return _scope_at(conn,row,row["cutoff"])
+
+
+def _worker(key):
+    if not isinstance(key, str) or not 16 <= len(key) <= 200:
+        raise ValueError("Supply a per-job worker key of at least 16 characters.")
+    return _digest(key)
+
+
+def _result(conn, job):
+    saved = json.loads(job["result"])
+    citations = [evidence.passage(conn, ref, cutoff=job["cutoff"]) for ref in saved.pop("passage_ids")]
+    calculations = []
+    for ref in saved.pop("calculation_ids"):
+        calc = conn.execute(
+            "SELECT result FROM financial_calculations WHERE job_id=? AND id=?", (job["id"], ref)
+        ).fetchone()
+        calculations.append({"receipt": ref, **json.loads(calc[0])})
+    return {**saved, "citations": citations, "calculations": calculations}
+
+
+def _authorize(conn, job_id, worker_key):
+    row = _job(conn, job_id)
+    if (
+        row["state"] != "running"
+        or row["lease_until"] <= now()
+        or not secrets.compare_digest(row["owner"] or "", _worker(worker_key))
+    ):
+        raise ValueError("A current research lease is required.")
     return row
 
 
-def renew(db, lease):
-    with write(db) as seq:
-        row = authorized(db, lease)
-        db.execute(
-            "UPDATE runs SET expires_at=?,commit_seq=? WHERE id=?",
-            (min(_deadline(180), row["max_until"]), seq, lease.run_id),
+def claim(conn, job_id, worker_key):
+    owner = _worker(worker_key)
+    with _tx(conn):
+        job = _job(conn, job_id)
+        if job["state"] in ("accepted", "gap"):
+            return {"state": job["state"], "case_id": job["case_id"]}
+        stamp = now()
+        if job["state"] == "running" and job["owner"] != owner and job["lease_until"] > stamp:
+            raise ValueError("Another worker holds the research lease.")
+        if job["owner"] and job["owner"] != owner:
+            conn.execute("UPDATE job_passages SET was_read=0 WHERE job_id=?", (job_id,))
+            conn.execute("DELETE FROM financial_calculations WHERE job_id=?", (job_id,))
+        until = instant((datetime.fromisoformat(stamp) + timedelta(minutes=15)).isoformat())
+        conn.execute(
+            "UPDATE research_jobs SET state='running',owner=?,lease_until=? WHERE id=?", (owner, until, job_id)
         )
+        return {
+            "job_id": job_id,
+            "case_id": job["case_id"],
+            "question": job["question"],
+            "cutoff": job["cutoff"],
+            "lease_until": until,
+            "state": "running",
+            "instrument_id": job["instrument_id"],
+            "issuer_cik": job["issuer_cik"],
+        }
 
 
-def cancel(db, job_id):
-    """Fence this assignment at the next host operation, retaining committed evidence."""
-    with write(db) as seq:
-        job = db.execute("SELECT case_id,state FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if not job:
-            raise ValueError("Unknown research job")
-        if job["state"] == "cancelled":
-            return job["case_id"]
-        if job["state"] not in ("ready", "leased"):
-            raise ValueError("Only queued or running research can be cancelled")
-        db.execute("UPDATE jobs SET state='cancelled',detail='Cancelled by user',commit_seq=? WHERE id=?", (seq, job_id))
-        db.execute("UPDATE runs SET state='cancelled',commit_seq=? WHERE job_id=? AND state='leased'", (seq, job_id))
-        return job["case_id"]
+def _belongs(scope, passage):
+    if scope["issuer_cik"] and passage["issuer_cik"]:
+        return scope["issuer_cik"] == passage["issuer_cik"]
+    if scope["instrument_id"]:
+        return passage["instrument_id"] == scope["instrument_id"]
+    return scope["issuer_cik"] is None
 
 
-def _close(db, run, state, detail, seq, runtime):
-    db.execute(
-        "UPDATE runs SET state=?,runtime=?,commit_seq=? WHERE id=?", (state, encode(runtime), seq, run["id"])
+def _passage(conn, job, ref):
+    item = evidence.passage(conn, ref, cutoff=job["cutoff"])
+    assigned = conn.execute(
+        "SELECT 1 FROM job_passages WHERE job_id=? AND passage_id=? AND assigned=1", (job["id"], ref)
+    ).fetchone()
+    if item["seq"] > job["frozen_seq"] or (not _belongs(job, item) and not assigned):
+        raise ValueError("Passage outside the job scope.")
+    return item
+
+
+def sources(conn, job_id, worker_key):
+    job = _authorize(conn, job_id, worker_key)
+    return [
+        dict(r)
+        for r in conn.execute(
+            """SELECT p.id,d.title,p.locator,d.source_url FROM passages p
+        JOIN documents d ON d.id=p.document_id WHERE d.seq<=? AND d.received_at<=? AND p.available_at<=?
+        AND (d.published_at IS NULL OR d.published_at<=?) AND ((? IS NULL AND ? IS NULL) OR d.issuer_cik=?
+            OR (d.instrument_id=? AND (d.issuer_cik IS NULL OR ? IS NULL OR d.issuer_cik=?)) OR EXISTS(
+            SELECT 1 FROM job_passages a WHERE a.job_id=? AND a.passage_id=p.id AND a.assigned=1))
+        ORDER BY EXISTS(SELECT 1 FROM job_passages a WHERE a.job_id=? AND a.passage_id=p.id AND a.assigned=1) DESC,
+                 d.seq DESC,p.rowid LIMIT 200""",
+            (
+                job["frozen_seq"],
+                job["cutoff"],
+                job["cutoff"],
+                job["cutoff"],
+                job["instrument_id"],
+                job["issuer_cik"],
+                job["issuer_cik"],
+                job["instrument_id"],
+                job["issuer_cik"],
+                job["issuer_cik"],
+                job_id,
+                job_id,
+            ),
+        )
+    ]
+
+
+def _mark_read(conn, job_id, passage_id):
+    conn.execute(
+        """INSERT INTO job_passages(job_id,passage_id,was_read) VALUES(?,?,1)
+        ON CONFLICT(job_id,passage_id) DO UPDATE SET was_read=1""",
+        (job_id, passage_id),
     )
-    db.execute(
-        "UPDATE jobs SET state=?,detail=?,commit_seq=? WHERE id=?", (state, detail, seq, run["job_id"])
+
+
+def read(conn, job_id, worker_key, passage_id):
+    with _tx(conn):
+        item = _passage(conn, _authorize(conn, job_id, worker_key), passage_id)
+        _mark_read(conn, job_id, passage_id)
+        return item
+
+
+def compare(conn, job_id, worker_key, current, baseline):
+    with _tx(conn):
+        job = _authorize(conn, job_id, worker_key)
+        current_item, base_item = (_passage(conn, job, ref) for ref in (current, baseline))
+        kind = (
+            "period_trend"
+            if (base_item["financial"] or {}).get("role") == "actual"
+            else "actual_vs_expectation"
+        )
+        result = evidence.compare_current(current_item, base_item, kind)
+        for ref in (current, baseline):
+            _mark_read(conn, job_id, ref)
+        conn.execute(
+            """INSERT INTO financial_calculations VALUES(?,?,?,?,?)
+            ON CONFLICT(job_id,current_ref,baseline_ref) DO NOTHING""",
+            (uid("calc"), job_id, current, baseline, json.dumps(result)),
+        )
+        ref = conn.execute(
+            "SELECT id FROM financial_calculations WHERE job_id=? AND current_ref=? AND baseline_ref=?",
+            (job_id, current, baseline),
+        ).fetchone()[0]
+        return {"receipt": ref, **result}
+
+
+def accept(conn, job_id, worker_key, passage_ids, calculation_ids, hypothesis, alternative, next_check):
+    if (
+        not isinstance(passage_ids, list)
+        or not 1 <= len(passage_ids) <= 16
+        or not isinstance(calculation_ids, list)
+        or len(calculation_ids) > 16
+    ):
+        raise ValueError("Supply read passages and optional calculation receipts.")
+    for refs in (passage_ids, calculation_ids):
+        if not all(isinstance(k, str) for k in refs) or len(set(refs)) != len(refs):
+            raise ValueError("Invalid or duplicate reference.")
+    for text in (hypothesis, alternative, next_check):
+        if not isinstance(text, str) or len(text) > 3000:
+            raise ValueError("Invalid research narrative.")
+    if not calculation_ids and not hypothesis.strip():
+        raise ValueError("Supply a research conclusion.")
+    signature = _digest(
+        json.dumps([passage_ids, calculation_ids, hypothesis, alternative, next_check], ensure_ascii=False)
     )
-    if state=="blocked":
-        from .question_sources import from_blocked
-        from_blocked(db,run["id"])
+    with _tx(conn):
+        job = _job(conn, job_id)
+        if job["state"] == "accepted":
+            if job["selection_hash"] != signature or not secrets.compare_digest(
+                job["owner"], _worker(worker_key)
+            ):
+                raise ValueError("This accepted result is immutable.")
+            return _result(conn, job)
+        job = _authorize(conn, job_id, worker_key)
+        for ref in passage_ids:
+            if not conn.execute(
+                "SELECT 1 FROM job_passages WHERE job_id=? AND passage_id=? AND was_read=1", (job_id, ref)
+            ).fetchone():
+                raise ValueError("A citation must be read by the assigned worker.")
+            _passage(conn, job, ref)
+        for ref in calculation_ids:
+            row = conn.execute(
+                "SELECT * FROM financial_calculations WHERE job_id=? AND id=?", (job_id, ref)
+            ).fetchone()
+            if not row or not {row["current_ref"], row["baseline_ref"]}.issubset(passage_ids):
+                raise ValueError("A calculation must cite both inputs from this assignment.")
+        result = dict(
+            job_id=job_id,
+            case_id=job["case_id"],
+            state="accepted",
+            hypothesis=hypothesis,
+            alternative=alternative,
+            next_check=next_check,
+            passage_ids=passage_ids,
+            calculation_ids=calculation_ids,
+            cutoff=job["cutoff"],
+        )
+        return _finish(conn, job_id, result, signature)
 
 
-def _strings(value, name, *, required=False):
-    if not isinstance(value, list) or len(value) > 32 or (required and not value):
-        raise ValueError(f"Invalid {name}")
-    if any(not isinstance(v, str) or not v.strip() or len(v) > 6000 for v in value):
-        raise ValueError(f"Invalid text in {name}")
+def _finish(conn, job_id, result, signature):
+    conn.execute(
+        "UPDATE research_jobs SET state=?,result=?,selection_hash=?,accepted_at=?,lease_until=NULL WHERE id=?",
+        (result["state"], json.dumps(result), signature, now(), job_id),
+    )
+    conn.execute("UPDATE outbox SET active=0 WHERE id=?", (job_id,))
+    conn.execute(
+        "UPDATE deliveries SET state='retired' WHERE event_id=? AND state IN ('pending','sending')",
+        (job_id,),
+    )
+    return _result(conn, _job(conn, job_id))
 
 
-def validate(db, run, body, receipts):
-    from . import evidence
+def close_gap(conn, job_id, worker_key, reason, next_check):
+    """Close an empty frozen assignment without creating an evidence-backed investment finding."""
+    reason = _text(reason, "evidence gap description", 1000)
+    next_check = _text(next_check, "next evidence check", 1000)
+    signature = _digest(json.dumps(["gap", reason, next_check]))
+    with _tx(conn):
+        job = _job(conn, job_id)
+        if job["state"] == "gap":
+            if job["selection_hash"] != signature or not secrets.compare_digest(
+                job["owner"], _worker(worker_key)
+            ):
+                raise ValueError("This recorded gap is immutable.")
+            return _result(conn, job)
+        if sources(conn, job_id, worker_key):
+            raise ValueError("Eligible evidence exists. Inspect it before submitting a research result.")
+        result = dict(
+            state="gap",
+            job_id=job_id,
+            case_id=job["case_id"],
+            cutoff=job["cutoff"],
+            gap_code="no_eligible_evidence",
+            reason=reason,
+            next_check=next_check,
+            passage_ids=[],
+            calculation_ids=[],
+        )
+        return _finish(conn, job_id, result, signature)
 
-    fields = {
-        "status",
-        "conclusion",
-        "changes",
-        "claims",
-        "calculations",
-        "alternative_explanations",
-        "gaps",
-        "next_steps",
+
+def capture_public(conn, job_id, worker_key, provider):
+    from .watch_sources import get_bytes
+
+    job = _authorize(conn, job_id, worker_key)
+    tags = {
+        "sec": evidence.SEC_TAG,
+        "sec_revenue": evidence.SEC_TAG,
+        "sec_operating_income": "OperatingIncomeLoss",
     }
-    if not isinstance(body, dict) or set(body) != fields or len(encode(body)) > 80000:
-        raise ValueError("Invalid result fields")
-    if body["status"] not in ("partial", "complete", "blocked"):
-        raise ValueError("Invalid result status")
-    _strings([body["conclusion"]], "conclusion")
-    context = json.loads(run["context"])
-    direct = context.get("guidance", {}).get("task_mode") == "lookup" and body["status"] == "complete"
-    for key in ("changes", "calculations", "alternative_explanations", "gaps", "next_steps"):
-        _strings(body[key], key, required=not direct and key in ("next_steps", "alternative_explanations"))
-    if not isinstance(body["claims"], list) or len(body["claims"]) > 32:
-        raise ValueError("Invalid claims")
-    read_ids, quoted_ids, calculation_inputs = set(), set(), {}
-    for receipt in receipts:
-        output = json.loads(receipt["output"])
-        read_ids.update(output["evidence_ids"])
-        if receipt["tool"] == "get_evidence" and receipt["status"] == "ok":
-            quoted_ids.update(output["evidence_ids"])
-        if receipt["tool"] == "compare_financials" and receipt["status"] == "ok":
-            calculation_inputs[receipt["id"]] = output["data"]["input_ids"]
-        if receipt["tool"] == "price_context" and output["data"].get("calculation"):
-            calculation_inputs[receipt["id"]] = output["data"]["calculation"]["input_ids"]
-    if not set(context["required_checks"]).issubset({r["tool"] for r in receipts}):
-        raise ValueError("Missing required price or expectation coverage receipt")
-    pending = gaps.outstanding(db, run, receipts)
-    if set(body["gaps"]) != pending or (pending and body["status"] == "complete"):
-        raise ValueError("Disclose the outstanding coverage gaps")
-    if body["status"] in ("blocked", "partial") and not pending:
-        raise ValueError("A partial or blocked result requires a recorded gap")
-    if body["status"] != "blocked" and not body["claims"]:
-        raise ValueError("Research requires a cited claim")
-    retained_versions, superseded = {}, set()
-    for ref in read_ids:
-        p = evidence.get(db, context["instrument"]["id"], ref, context["cutoff"], fixture=is_fixture(db))
-        if not evidence.still_supported(db, p, context["cutoff"]):
-            superseded.add(ref)
-        if p["document_id"] not in retained_versions:
-            if p["retention"] == "full":
-                evidence.document_bytes(db, context["instrument"]["id"], p["document_id"])
-            retained_versions[p["document_id"]] = p["version_hash"]
-    usable = {rid for rid, refs in calculation_inputs.items() if not superseded.intersection(refs)}
-    if any(rid in calculation_inputs and rid not in usable for rid in body["calculations"]):
-        raise ValueError("Calculation input superseded. Read the eligible edition and recompute.")
-    selected = set(body["calculations"])
-    if not selected <= usable or len(body["calculations"]) != len(selected):
-        raise ValueError("Select distinct eligible calculation receipts for the submitted claims")
-    for claim_item in body["claims"]:
-        if not isinstance(claim_item, dict) or set(claim_item) != {"text", "type", "evidence_refs"}:
-            raise ValueError("Invalid claim fields")
-        _strings([claim_item["text"]], "claim")
-        kind = claim_item["type"]
-        if kind not in ("fact", "issuer_statement", "inference", "hypothesis"):
-            raise ValueError("Unsupported claim type")
-        refs = claim_item["evidence_refs"]
-        _strings(refs, "citations", required=kind != "hypothesis")
-        if not set(refs) <= quoted_ids or len(set(refs)) != len(refs):
-            raise ValueError("Citation outside the run read-set or duplicated")
-        if superseded.intersection(refs):
-            raise ValueError("Cited passage superseded. Read the eligible source edition.")
-        if kind in ("fact", "issuer_statement"):
-            passages = [
-                evidence.get(db, context["instrument"]["id"], ref, context["cutoff"], fixture=is_fixture(db))
-                for ref in refs
-            ]
-            if not any(claim_item["text"] in p["text"] for p in passages):
-                raise ValueError("Factual claim must quote its exact retained passage")
-    if body["status"] != "blocked" and not any(c["evidence_refs"] for c in body["claims"]):
-        raise ValueError("Research requires supporting evidence")
+    if provider not in tags:
+        raise ValueError("Choose sec or sec_operating_income.")
+    if not job["issuer_cik"]:
+        raise ValueError("EDGAR acquisition requires a verified issuer.")
+    cik, tag = job["issuer_cik"], tags[provider]
+    url = f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{tag}.json"
+    raw = get_bytes(url, limit=8_000_000)
+    received = now()
+    rows = evidence._sec_rows(raw, received, cik, tag=tag)
+    if not rows:
+        raise ValueError("No comparable standalone-quarter filings were available.")
+    with _tx(conn):
+        _authorize(conn, job_id, worker_key)
+        saved = evidence.capture(
+            conn,
+            instrument_id=job["instrument_id"],
+            issuer_cik=cik,
+            origin="sec",
+            source_url=url,
+            title=f"EDGAR {tag} for CIK {cik}",
+            raw=raw,
+            received_at=received,
+            retention="full",
+            passages=[dict(locator=loc, text=text, financial=fact) for loc, text, _, fact in rows],
+        )
     return {
-        "schema_version": "1.0",
-        "assertions": assessment.validate_assessment(db, run, body, receipts),
-        "conclusion_scope": {
-            "intervention_level": "L4" if pending else context.get("guidance", {}).get("intervention_level"),
-            "content_status": body["status"],
-            "gap_ids": sorted(pending),
-        },
-        "context": context,
-        "passages": sorted(read_ids),
-        "versions": retained_versions,
-        "receipts": [r["id"] for r in receipts],
-        "method": context["method"],
+        **saved,
+        "status": "ok",
+        "checked_at": received,
+        "next": "Open a follow-up to use newly received evidence.",
     }
-
-
-def submit(db, lease, body, runtime):
-    signature = digest(encode(body))
-    with write(db) as seq:
-        run = authorized(db, lease, completed=True)
-        existing = db.execute(
-            "SELECT id,submission_hash FROM briefs WHERE run_id=?", (lease.run_id,)
-        ).fetchone()
-        if existing:
-            if existing["submission_hash"] != signature:
-                raise ValueError("idempotency_conflict")
-            return existing["id"]
-        revision = db.execute("SELECT revision FROM cases WHERE id=?", (run["case_id"],)).fetchone()[0]
-        receipts = list(
-            db.execute("SELECT * FROM receipts WHERE run_id=? ORDER BY commit_seq", (lease.run_id,))
-        )
-        manifest = validate(db, run, body, receipts)
-        superseding_request = db.execute(
-            """SELECT 1 FROM jobs newer JOIN jobs original ON original.id=?
-               WHERE newer.case_id=original.case_id AND newer.rowid>original.rowid
-               AND json_extract(newer.guidance,'$.followup_request') IS NOT NULL
-               AND (json_extract(newer.guidance,'$.original_request')<>?
-                   OR json_extract(newer.guidance,'$.scenario.inputs') IS NOT json_extract(original.guidance,'$.scenario.inputs'))
-               LIMIT 1""",
-            (run["job_id"], manifest["context"]["question"]),
-        ).fetchone()
-        if revision != run["base_revision"] or superseding_request:
-            db.execute(
-                "INSERT INTO reconciliation_drafts VALUES(?,?,?,?)",
-                (run["id"], "revision_conflict", encode(body), seq),
-            )
-            _close(db, run, "superseded", "revision_conflict", seq, runtime)
-        elif body["status"] == "blocked":
-            db.execute(
-                "INSERT INTO reconciliation_drafts VALUES(?,?,?,?)",
-                (run["id"], "insufficient_evidence", encode(body), seq),
-            )
-            _close(db, run, "blocked", body["conclusion"], seq, runtime)
-            return None
-        else:
-            brief, stamp = uid("brief"), now()
-            manifest["runtime"] = runtime
-            db.execute(
-                "INSERT INTO briefs VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    brief,
-                    run["case_id"],
-                    revision + 1,
-                    run["id"],
-                    manifest["method"],
-                    stamp,
-                    encode(body),
-                    signature,
-                    encode(manifest),
-                    digest(encode(manifest)),
-                    seq,
-                ),
-            )
-            for index, item in enumerate(body["claims"]):
-                db.executemany(
-                    "INSERT INTO claim_evidence VALUES(?,?,?)",
-                    [(brief, index, ref) for ref in item["evidence_refs"]],
-                )
-            db.executemany(
-                "INSERT INTO brief_calculations VALUES(?,?)", [(brief, r) for r in body["calculations"]]
-            )
-            db.execute(
-                "UPDATE cases SET revision=?,commit_seq=? WHERE id=?", (revision + 1, seq, run["case_id"])
-            )
-            db.execute("INSERT INTO inbox VALUES(?,?,NULL,?)", (brief, stamp, seq))
-            _close(db, run, "partial" if body["status"] == "partial" else "accepted", "", seq, runtime)
-            from .question_sources import from_brief
-            from_brief(db, brief)
-            return brief
-    raise ValueError("revision_conflict")
-
-
-def run_job(db, job_id, *, engine="responses"):
-    from . import executor, methods, price_research
-    from .bridge import Bridge
-
-    row = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
-    if row and row["state"] == "discussed":
-        return None
-    lease = claim(db, job_id, secrets.token_urlsafe(32), uid("dispatch"))
-    bridge = Bridge(db, lease)
-    context = json.loads(authorized(db, lease)["context"])
-    context["capabilities"] = bridge.catalog()
-    fixture = is_fixture(db)
-    runtime = {
-        "adapter": "fixture" if fixture else "responses",
-        "billing_mode": "offline" if fixture else "unconfigured",
-    }
-    try:
-        if context["method"] == price_research.METHOD and engine in ("local", "device", "responses"):
-            runtime = {
-                "adapter": "local-market-closes/1",
-                "actual_model": None,
-                "billing_mode": "local_no_provider_charges",
-                "requests_attempted": 0,
-            }
-            result = price_research.execute(context, bridge.call, runtime)
-        elif ((not fixture and engine in ("local", "device")) or
-              (fixture and (assessment.objective(context["question"]).operation or
-                            "historical_consensus" in context["required_checks"] and methods.frozen_comparison(db, context)))):
-            from . import local_research
-
-            runtime = {"adapter": engine, "billing_mode": "local_no_provider_charges"}
-            bridge.financial_documents = context["method"] == METHOD
-            result = local_research.execute(context, bridge.call, on_device=not fixture and engine == "device", runtime=runtime)
-        elif fixture or engine == "responses":
-            if not fixture:
-                runtime = executor.preflight()
-            result = executor.execute(context["question"], context, bridge.call, fixture=fixture)
-        else:
-            raise ValueError("Unknown investigator")
-        runtime = getattr(result, "runtime", runtime)
-        return submit(db, lease, result, runtime)
-    except (ValueError, TimeoutError, OSError) as exc:
-        # The executor maps provider errors to safe messages. Never persist an exception
-        # containing a response body, credential, or local path.
-        if getattr(exc, "code", None):
-            detail = f"{exc.code}: {exc}"
-        else:
-            detail = str(exc) if isinstance(exc, ValueError) else "Executor unavailable"
-        runtime = getattr(exc, "runtime", None) or runtime
-        with write(db) as seq:
-            current = db.execute("SELECT * FROM runs WHERE id=?", (lease.run_id,)).fetchone()
-            if current["state"] == "leased" and current["expires_at"] > now():
-                _close(db, current, "blocked", detail, seq, runtime)
-        raise ValueError(detail) from None
-
-
-def review(db, brief_id):
-    with write(db) as seq:
-        if not db.execute(
-            "UPDATE inbox SET reviewed_at=coalesce(reviewed_at,?),commit_seq=? WHERE brief_id=?",
-            (now(), seq, brief_id),
-        ).rowcount:
-            raise ValueError("Unknown brief")

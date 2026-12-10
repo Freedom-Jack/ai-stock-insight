@@ -1,5 +1,5 @@
 [Unit]
-Description=Verified Stock Insight backup to a dedicated mounted volume
+Description=Back up the private Stock Insight workspace
 RequiresMountsFor=/mnt/stockinsight-backup
 ConditionPathIsMountPoint=/mnt/stockinsight-backup
 
@@ -9,9 +9,9 @@ User=stockinsight
 Group=stockinsight
 WorkingDirectory=/opt/stockinsight
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/stockinsight/.venv/bin/python -m stockinsight.server_profile backup /mnt/stockinsight-backup
+ExecStart=/opt/stockinsight/.venv/bin/python -m stockinsight --data-dir /var/lib/stockinsight/v1 backup --daily /mnt/stockinsight-backup
 ProtectSystem=strict
-ReadWritePaths=/mnt/stockinsight-backup
+ReadWritePaths=/mnt/stockinsight-backup /var/lib/stockinsight
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

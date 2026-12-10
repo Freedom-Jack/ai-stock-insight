@@ -10,27 +10,23 @@ from urllib.parse import urlsplit
 from .portfolio_market import SYMBOL, sessions, utc_stamp
 
 
-READS = {
-    "wealthfolio": {"get_holdings", "get_cash_balances", "get_asset", "get_quote_history",
-                    "get_exchange_rates", "get_performance"},
-    "portfolioslab": {"get-correlations", "portfolio-analysis"},
-}
+READS = {"get_holdings", "get_cash_balances", "get_asset", "get_quote_history", "get_exchange_rates"}
 
 
 @asynccontextmanager
-async def upstream(provider):
+async def upstream():
     try:
         import httpx
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
     except ImportError as exc:
         raise ValueError("Install the locked fiscal extra for upstream MCP connections.") from exc
-    url = os.getenv(provider.upper() + "_MCP_URL", "")
+    url = os.getenv("WEALTHFOLIO_MCP_URL", "")
     parsed = urlsplit(url)
     if not parsed.hostname or (parsed.scheme != "https" and not (
             parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1"))):
-        raise ValueError(f"Configure {provider.upper()}_MCP_URL for this read-only route.")
-    token = os.getenv(provider.upper() + "_TOKEN")
+        raise ValueError("Configure WEALTHFOLIO_MCP_URL for this read-only route.")
+    token = os.getenv("WEALTHFOLIO_TOKEN")
     headers = {"Authorization": "Bearer " + token} if token else {}
     try:
         async with httpx.AsyncClient(headers=headers, timeout=35, follow_redirects=False) as http:
@@ -46,8 +42,8 @@ async def upstream(provider):
                             break
 
                     async def call(name, args):
-                        if name not in READS[provider] or name not in names:
-                            raise ValueError(f"The configured {provider} server does not offer the required read {name}.")
+                        if name not in READS or name not in names:
+                            raise ValueError(f"The configured Wealthfolio server does not offer the required read {name}.")
                         result = await session.call_tool(name, args)
                         if result.isError:
                             raise ValueError(f"The upstream read {name} failed.")
@@ -67,16 +63,7 @@ async def upstream(provider):
                 return str(error)
             if isinstance(error, BaseExceptionGroup):
                 return next((message for e in error.exceptions if (message := detail(e))), None)
-        raise ValueError(detail(exc) or f"Could not complete the configured {provider} MCP read.") from None
-
-
-async def standard(provider, operation, args):
-    if (provider, operation) not in (("wealthfolio", "get_performance"), ("portfolioslab", "portfolio-analysis"),
-                                     ("portfolioslab", "get-correlations")):
-        raise ValueError("Select a supported upstream standard analysis.")
-    async with upstream(provider) as read:
-        return {"provider": provider, "operation": operation, "retrieved_at": utc_stamp(),
-                "result": await read(operation, args)}
+        raise ValueError(detail(exc) or f"Could not complete the configured Wealthfolio MCP read.") from None
 
 
 async def wallet_packet(read, *, days, as_of, quote_source, basis, candidates, account_id=None):
@@ -191,6 +178,6 @@ async def wallet_packet(read, *, days, as_of, quote_source, basis, candidates, a
 
 async def freeze_wallet(window, quote_source, basis, candidates, account_id):
     as_of = utc_stamp()
-    async with upstream("wealthfolio") as read:
+    async with upstream() as read:
         return await wallet_packet(read, days=sessions(as_of, window), as_of=as_of, quote_source=quote_source,
                                    basis=basis, candidates=candidates, account_id=account_id)

@@ -37,6 +37,11 @@ def validate(packet, *, check_exchange_calendar=True):
     cutoff = instant(packet["as_of"])
     if cutoff > datetime.now(UTC):
         raise ValueError("A frozen portfolio cutoff must be in the past.")
+    if packet["kind"] == "equal_weight_watchlist" and instant(packet.get("membership_as_of")) > cutoff:
+        raise ValueError("Watchlist membership was not accepted by the valuation cutoff.")
+    if archive := packet.get("acquisition", {}).get("market_archive"):
+        if instant(archive.get("retrieved_at")) > cutoff:
+            raise ValueError("The price archive was received after the valuation cutoff.")
     positions = amounts(packet["positions"])
     if not positions or min(positions.values()) < 0 or math.fsum(positions.values()) <= 0:
         raise ValueError("Supply positive capital and long-only holdings.")
@@ -333,7 +338,7 @@ def load_snapshot(root, ref):
     return frozen
 
 
-def compare(root, snapshot_ref, alternatives, scenario, as_of):
+def compare(root, snapshot_ref, alternatives, scenario, as_of, *, funding=None):
     packet = load_snapshot(root, snapshot_ref)
     if instant(as_of) != instant(packet["as_of"]):
         raise ValueError("The requested cutoff must match the frozen snapshot.")
@@ -344,12 +349,23 @@ def compare(root, snapshot_ref, alternatives, scenario, as_of):
         scenario.setdefault("window", window)
         scenario.setdefault("count", min(25, window))
         scenario.setdefault("focus", [])
-    key = digest([METHOD, snapshot_ref, alternatives, scenario, as_of])
+    inputs = [METHOD, snapshot_ref, alternatives, scenario, as_of]
+    if funding is not None:
+        if alternatives or set(funding) != {"buy", "sell", "amount"}:
+            raise ValueError("Choose either the funding request or explicit changes.")
+        alternatives, gaps = funding_alternatives(packet, **funding)
+        funding = {**funding, "unavailable": gaps}
+        inputs.append(funding)
+    key = digest(inputs)
     result_file = root / "reports" / (key + ".json")
     if result_file.is_file():
         return read_report(root, key)
     # Registration checked the exchange calendar. Its exact dates are covered by the snapshot digest.
     result = analyze(packet, alternatives, scenario, as_of, calendar_verified=True)
+    if funding is not None:
+        result["funding"] = funding
+        if funding["unavailable"] and result["status"] == "complete":
+            result["status"] = "partial"
     result.update(snapshot_ref=snapshot_ref, report_ref=key)
     result["integrity_sha256"] = digest(result)
     save_json(result_file, result)
@@ -371,71 +387,28 @@ def read_report(root, reference):
 
 
 def compare_for_desk(db, snapshot_ref, alternatives, scenario, as_of):
-    from .db import write
-    from .question_sources import from_portfolio
-    result = compare(store_root(db), snapshot_ref, alternatives, scenario, as_of)
-    with write(db):
-        from_portfolio(db, result)
-    return result
+    # Private snapshots and reports never enter the research database.
+    return compare(store_root(db), snapshot_ref, alternatives, scenario, as_of)
 
 
-def recheck(root, previous_report, snapshot_ref):
-    before = read_report(root, previous_report)
-    current = load_snapshot(root, snapshot_ref)
-    if instant(current["as_of"]) < instant(before["as_of"]):
-        raise ValueError("Choose a snapshot at or after the original market cutoff.")
-    if (before["currency"], before["unit"], before["return_basis"], before["kind"]) != (
-            current["currency"], current.get("unit", "amount"), current["return_basis"], current["kind"]):
-        raise ValueError("Rechecks require the same currency, units, position type and return definition.")
-    prior_packet = load_snapshot(root, before["snapshot_ref"])
-    old_scenario = dict(before["scenario"])
-    if old_scenario["kind"] == "historical_worst":
-        old_scenario.setdefault("window", len(prior_packet["calendar"]) - 1)
-    after = compare(root, snapshot_ref, before["requested_alternatives"], old_scenario, current["as_of"])
-    original, updated = prior_packet["positions"], current["positions"]
-    def edges(rows):
-        return {(row["symbol"], row["relation"], row["entity"], row["version"]) for row in rows}
-    old_edges, new_edges = edges(before["relationships"]), edges(after["relationships"])
-    return {"previous_report": previous_report, "current_report": after["report_ref"],
-            "previous_cutoff": before["as_of"], "current_cutoff": after["as_of"],
-            "previous_status": before["status"], "current_status": after["status"],
-            "positions_changed": sorted(s for s in original.keys() | updated.keys() if original.get(s, 0) != updated.get(s, 0)),
-            "new_or_revised_evidence": sorted(new_edges - old_edges), "retired_evidence": sorted(old_edges - new_edges),
-            "previous_baseline": before["baseline"], "current_baseline": after["baseline"]}
-
-
-def reviewed_relationships(db, symbols, as_of):
-    """Freeze only reviewed evidence available at the cutoff, including historical revocations."""
-    from . import exposure
-
-    ids = {r["id"] for r in symbols if r.get("id")}
-    if not ids:
-        return []
-    stamp = instant(as_of).isoformat()
-    rows = db.execute("""
-        SELECT p.*, i.ticker, a.observed_at AS approved_at FROM exposure_proposals p
-        JOIN instruments i ON i.id=p.instrument_id
-        JOIN evidence_passages ep ON ep.id=p.passage_id
-        JOIN exposure_decisions a ON a.proposal_id=p.id AND a.state='approved'
-        LEFT JOIN exposures old ON old.id=p.legacy_id
-        WHERE julianday(a.observed_at)<=julianday(?) AND julianday(ep.available_at)<=julianday(?)
-        AND (p.expires_on IS NULL OR p.expires_on>=?)
-        AND (p.legacy_id IS NULL OR ((old.valid_from IS NULL OR julianday(old.valid_from)<=julianday(?))
-              AND (old.valid_until IS NULL OR julianday(old.valid_until)>julianday(?))))
-        AND NOT EXISTS(SELECT 1 FROM exposure_decisions r WHERE r.proposal_id=p.id AND r.state='revoked'
-                       AND julianday(r.observed_at)<=julianday(?))
-        ORDER BY p.id""", (stamp, stamp, stamp[:10], stamp, stamp, stamp))
-    result = []
-    for row in rows:
-        if row["instrument_id"] not in ids and row["counterparty_id"] not in ids:
-            continue
-        passage = exposure._passage(db, row["instrument_id"], row["passage_id"])
-        if passage and instant(passage["received_at"]) <= instant(as_of):
-            result.append({"symbol": row["ticker"], "entity": row["entity"], "relation": row["relation"],
-                           "source_url": passage["publisher_url"], "passage_id": row["passage_id"],
-                           "quotation": row["quotation"], "received_at": passage["received_at"],
-                           "approved_at": row["approved_at"], "version": passage["version_hash"]})
-    return result
+def funding_alternatives(packet, buy, sell, amount):
+    """Compare buying from available cash and from a selected holding at the same cutoff."""
+    amount = number(amount)
+    if amount <= 0 or not SYMBOL.fullmatch(buy) or buy in ("CASH", sell):
+        raise ValueError("Choose a security and a positive amount in the snapshot's units.")
+    if sell and (not SYMBOL.fullmatch(sell) or sell == "CASH"):
+        raise ValueError("Select a funding holding distinct from cash.")
+    choices = ["CASH", sell] if sell else ["CASH"]
+    eligible = []
+    gaps = []
+    for source in choices:
+        if packet["positions"].get(source, 0) >= amount:
+            eligible.append({"name": f"{source} → {buy}", "changes": {source: -amount, buy: amount}})
+        else:
+            gaps.append(f"Insufficient {source} balance.")
+    if not eligible:
+        raise ValueError(" ".join(gaps))
+    return eligible, gaps
 
 
 def tool_spec():

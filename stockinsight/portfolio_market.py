@@ -16,7 +16,7 @@ EXCHANGE = {"NASDAQ": "XNAS", "NYSE": "XNYS", "NYSE ARCA": "ARCX", "AMEX": "XASE
 
 
 def utc_stamp():
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 def instant(value):
@@ -36,7 +36,7 @@ def digest(obj):
 
 def save_json(path, value):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
         temporary = Path(out.name)
         try:
@@ -66,7 +66,7 @@ def sessions(as_of, window):
     return [s.date().isoformat() for s in eligible[-(window + 1):]]
 
 
-def freeze_watchlist(rows, *, as_of, window, capital, benchmarks, archive, aliases=None, membership_as_of=None):
+def freeze_watchlist(rows, *, as_of, window, capital, benchmarks, archive, membership_as_of, aliases=None):
     from .portfolio_bulk import from_bulk
 
     if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
@@ -83,20 +83,39 @@ def freeze_watchlist(rows, *, as_of, window, capital, benchmarks, archive, alias
     if not set(aliases) <= set(symbols) or any(not SYMBOL.fullmatch(s) for s in symbols):
         raise ValueError("Check the requested benchmark and listing aliases.")
     days = sessions(as_of, window)
-    if membership_as_of:
-        instant(membership_as_of)
+    if instant(membership_as_of) > instant(as_of):
+        raise ValueError("Watchlist membership was not accepted by the valuation cutoff.")
     started = time.monotonic()
-    series, sources, manifest = from_bulk(archive, rows, days, benchmarks, aliases)
-    basis = "USD close-to-close price returns, adjusted for splits; cash distributions excluded"
-    acquisition = {"requests": 0, "market_archive": manifest, "cache_hits": 1, "billable_calls": 0}
+    if archive:
+        series, sources, manifest = from_bulk(archive, rows, days, benchmarks, aliases)
+        if instant(manifest["retrieved_at"]) > instant(as_of):
+            raise ValueError("The price archive was received after the valuation cutoff.")
+        basis = "USD close-to-close price returns, adjusted for splits; cash distributions excluded"
+        acquisition = {"requests": 0, "market_archive": manifest, "cache_hits": 1, "billable_calls": 0}
+    else:
+        series = {}
+        sources = {s: {"gap": "No local price archive selected."} for s in symbols}
+        basis = "Price history unavailable"
+        acquisition = {"requests": 0, "billable_calls": 0}
     return {
         "version": 1, "kind": "equal_weight_watchlist", "as_of": as_of,
-        "position_source": "Active watchlist membership; equal model weights applied retrospectively",
-        "membership_as_of": membership_as_of or utc_stamp(),
+        "position_source": "Accepted watchlist at the valuation cutoff; hypothetical equal model weights",
+        "membership_as_of": membership_as_of,
         "currency": "USD", "return_basis": basis,
         "calendar_name": "XNYS", "calendar": days,
-        "positions": {s: capital / len(rows) for s in sorted(tickers)},
+        "positions": {s: capital / len(rows) for s in tickers},
         "series": series, "sources": sources,
         "memberships": {r["ticker"]: r.get("watchlists", []) for r in rows},
         "acquisition": {**acquisition, "elapsed_seconds": round(time.monotonic() - started, 3)},
     }
+
+
+def named_model(conn, source_id, **params):
+    from . import universe
+    source = universe.accepted_watchlist(conn, source_id, params["as_of"])
+    members = [{**row, "watchlists": [{"name": source["name"], "position": row["position"]}]}
+               for row in source["members"]]
+    packet = freeze_watchlist(members, membership_as_of=source["accepted_at"], **params)
+    identity_fields = ("position", "id", "ticker", "listing_exchange", "security_type", "currency", "cik", "resolution_status")
+    return {**packet, "watchlist": source["id"], "watchlist_snapshot": source["snapshot_id"],
+            "model_members": [{k: row.get(k) for k in identity_fields} for row in members]}

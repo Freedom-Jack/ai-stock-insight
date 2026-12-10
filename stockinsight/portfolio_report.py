@@ -1,22 +1,5 @@
 """A human-readable export of the same private calculation served through MCP."""
 
-def displayed_loss(value, capital, percent):
-    """Round in the reader's units, including a neutral sign at displayed zero."""
-    value = round(100 * value / capital, 3) if percent else round(value, 2)
-    return value if value else 0.0
-
-
-def format_loss(value, currency, capital, percent, signed=False):
-    if value is None:
-        return "Unavailable"
-    value = displayed_loss(value, capital, percent)
-    sign = "−" if value < 0 else "+" if signed and value > 0 else ""
-    if percent:
-        return f"{sign}{abs(value):,.3f}%"
-    prefix = "$" if currency == "USD" else currency + " "
-    return f"{sign}{prefix}{abs(value):,.2f}"
-
-
 def fmt(value, digits=2):
     return "—" if value is None else f"{round(value,digits) or 0:,.{digits}f}"
 
@@ -37,13 +20,16 @@ def markdown(packet, result):
              f"合计 {amount(capital)} {unit}。", "", f"仓位来源为 {result['position_source']}。"
              f" 行情口径为 {result['return_basis']}。"]
     if result["kind"] == "equal_weight_watchlist":
-        lines += ["", f"每项分配 {pct(1 / result['position_count'])}。名单读取于 {packet.get('membership_as_of', '未记录')}。"
+        lines += ["", f"每项分配 {pct(1 / result['position_count'])}。名单快照接受于 {packet.get('membership_as_of', '未记录')}。"
                   "这份报告将该名单和假设权重应用到过去的行情，衡量风险敞口。"]
     manifest = packet.get("acquisition", {}).get("market_archive")
     if manifest:
         lines += ["", f"市场档案于 {manifest['retrieved_at']} 下载，版本为 `{manifest['revision']}`。"
                   f" [行情档案]({manifest['data_url']}) · [上市代码目录]({manifest['directory_url']})"]
     lines += ["", "## 情景比较", ""]
+    if funding := result.get("funding"):
+        lines.append(f"拟买入 {funding['buy']}，金额 {amount(funding['amount'])}，可选卖出 {funding['sell'] or '—'}。")
+        lines.extend(funding["unavailable"])
     if scenario["kind"] == "historical_worst":
         lines += [f"按 {scenario['benchmark']} 日收益从低到高选样。各方案都把同一份起始市值独立应用到每一天。"
                   "正损失表示亏损，正增量表示方案扩大亏损。现金收益、费用和滑点按零计算。", ""]

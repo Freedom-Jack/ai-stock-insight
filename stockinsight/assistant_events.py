@@ -1,29 +1,26 @@
-"""Signed, bounded delivery of research requests to a subscribed ChatGPT Work chat."""
+"""Durable, signed event subscriptions shared by monitoring and research."""
 
 import base64
-import ctypes
 import hashlib
 import hmac
 import http.client
 import ipaddress
 import json
-import os
 import secrets
 import socket
 import ssl
 import threading
 import time
-from ctypes import wintypes
 from datetime import datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import config
 from .db import instant, now, uid, write
-from . import monitor_alerts
 
-EVENT = "research.requested"
+EVENTS = ("alert.qualified", "research.requested")
 MAX_ATTEMPTS = 8
 _subscription_lock = threading.Lock()
-
 
 class CallbackRejected(ValueError):
     def __init__(self, status):
@@ -33,26 +30,6 @@ class CallbackRejected(ValueError):
 
 def _after(seconds):
     return instant((datetime.fromisoformat(now()) + timedelta(seconds=seconds)).isoformat())
-
-
-def _protect(data, *, decrypt=False):
-    """Protect the callback capability and signing keys for this Windows user."""
-    if os.name != "nt":
-        raise ValueError("Subscription secret storage requires Windows user protection.")
-
-    class Blob(ctypes.Structure):
-        _fields_ = [("size", wintypes.DWORD), ("data", ctypes.c_void_p)]
-
-    memory = ctypes.create_string_buffer(data)
-    source = Blob(len(data), ctypes.cast(memory, ctypes.c_void_p))
-    output = Blob()
-    api = ctypes.windll.crypt32.CryptUnprotectData if decrypt else ctypes.windll.crypt32.CryptProtectData
-    if not api(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(output)):
-        raise ValueError("Cannot use the subscription secret under this Windows account.")
-    try:
-        return ctypes.string_at(output.data, output.size)
-    finally:
-        ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(output.data))
 
 
 def _key(raw):
@@ -121,173 +98,155 @@ def _post(url, keys, sub, ident, body):
         conn.close()
 
 
+
+def _directory(db):
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    if not path:
+        raise ValueError("Callback secrets require a private data directory.")
+    return Path(path).parent
+
+
+def enqueue(db, name, ident, data, created_at=None):
+    if not db.in_transaction or name not in EVENTS:
+        raise ValueError("Enqueue within the originating transaction.")
+    stamp = instant(created_at or now())
+    raw = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    db.execute("INSERT OR IGNORE INTO outbox(id,name,payload,created_at) VALUES(?,?,?,?)", (ident, name, raw, stamp))
+    stored = db.execute("SELECT name,payload FROM outbox WHERE id=?", (ident,)).fetchone()
+    if tuple(stored) != (name, raw):
+        raise ValueError("Event ID already identifies another payload.")
+    db.execute("""INSERT OR IGNORE INTO deliveries(event_id,subscription_id,state,next_at)
+        SELECT ?,id,'pending',? FROM subscriptions WHERE name=? AND expires>? AND destination<>''""",
+        (ident, stamp, name, stamp))
+
+
 def subscription(db, params, *, remove=False):
-    # A challenge in flight must finish before its destination can be revoked.
-    with _subscription_lock:
-        return _subscription(db, params, remove=remove)
-
-
-def revoke_all(db):
-    with _subscription_lock, write(db):
-        db.execute("DELETE FROM assistant_events WHERE state<>'accepted'")
-        db.execute("UPDATE assistant_subscriptions SET expires=?,destination=x'' WHERE length(destination)>0", (now(),))
-        db.execute("DELETE FROM alert_callbacks WHERE state<>'accepted'")
-        db.execute("UPDATE alert_subscriptions SET expires=?,destination=x'' WHERE length(destination)>0", (now(),))
-
-
-def _subscription(db, params, *, remove):
     route = params.get("delivery", {})
-    if (
-        params.get("name") not in (EVENT, monitor_alerts.EVENT)
-        or params.get("arguments") != {}
-        or not isinstance(route, dict)
-        or route.get("mode") != "webhook"
-    ):
+    name = params.get("name")
+    if name not in EVENTS or params.get("arguments") != {} or not isinstance(route, dict) or route.get("mode") != "webhook":
         raise ValueError("Unsupported event subscription.")
-    url = route.get("url", "")
+    url = route.get("url")
+    if not isinstance(url, str):
+        raise ValueError("Invalid callback.")
     _destination(url)
-    name = params["name"]
-    table, queue = ("assistant_subscriptions","assistant_events") if name == EVENT else ("alert_subscriptions","alert_callbacks")
     sub = "sub_" + hashlib.sha256((name + url).encode()).hexdigest()[:32]
-    if remove:
-        with write(db):
-            db.execute(f"DELETE FROM {queue} WHERE sub_id=? AND state<>'accepted'", (sub,))
-            db.execute(
-                f"UPDATE {table} SET expires=?,destination=x'' WHERE id=?", (now(), sub)
-            )
-        return {}
-    secret = route.get("secret")
-    _key(secret)
-    ttl = params.get("ttlMs")
-    if ttl is not None and (type(ttl) is not int or ttl < 1000):
-        raise ValueError("Invalid subscription lifetime.")
-    expires = _after(min(86400, ttl / 1000 if ttl else 86400))
-    saved = db.execute(
-        f"SELECT * FROM {table} WHERE id=? AND expires>?", (sub, now())
-    ).fetchone()
-    previous = json.loads(_protect(saved["destination"], decrypt=True)) if saved else {}
-    verified = saved["verified_at"] if saved else None
-    if previous.get("key") != secret or verified < _after(-3600):
-        challenge = secrets.token_urlsafe(30)
-        reply = _post(url, [secret], sub, uid("verify"), {"type": "verification", "challenge": challenge})
-        verified_reply = json.loads(reply)
-        echoed = verified_reply.get("challenge") if isinstance(verified_reply, dict) else None
-        if not isinstance(echoed, str) or not hmac.compare_digest(echoed.encode(), challenge.encode()):
-            raise ValueError("Callback challenge failed.")
-        verified = now()
-    stored = {"url": url, "key": secret}
-    if previous and previous["key"] != secret:
-        stored.update(old=previous["key"], until=_after(300))
-    elif previous.get("until", "") > now():
-        stored.update(old=previous["old"], until=previous["until"])
-    sealed = _protect(json.dumps(stored).encode())
-    with write(db):
-        db.execute(
-            f"""INSERT INTO {table} VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                   destination=excluded.destination,expires=excluded.expires,verified_at=excluded.verified_at""",
-            (sub, sealed, expires, verified),
-        )
+    directory = _directory(db)
+    with _subscription_lock:
+        saved = db.execute("SELECT * FROM subscriptions WHERE id=?", (sub,)).fetchone()
+        oldref = saved["destination"] if saved else None
+        if remove:
+            with write(db):
+                db.execute("UPDATE subscriptions SET expires=?,destination='' WHERE id=?", (now(), sub))
+                db.execute("UPDATE deliveries SET state='retired' WHERE subscription_id=? AND state IN ('pending','sending')", (sub,))
+            if oldref:
+                config.remove_subscription(directory, oldref)
+            return {}
+        key = route.get("secret")
+        _key(key)
+        ttl = params.get("ttlMs")
+        if ttl is not None and (type(ttl) is not int or ttl < 1000):
+            raise ValueError("Invalid subscription lifetime.")
+        expires = _after(min(86400, ttl / 1000 if ttl else 86400))
+        old = {}
+        if saved and oldref and saved["expires"] > now():
+            old = json.loads(config.read_subscription(directory, oldref))
+        verified = saved["verified_at"] if old else None
+        if old.get("key") != key or not verified or verified < _after(-3600):
+            challenge = secrets.token_urlsafe(30)
+            reply = json.loads(_post(url, [key], sub, uid("verify"), {"type": "verification", "challenge": challenge}))
+            echoed = reply.get("challenge") if isinstance(reply, dict) else None
+            if not isinstance(echoed, str) or not hmac.compare_digest(echoed.encode(), challenge.encode()):
+                raise ValueError("Callback challenge failed.")
+            verified = now()
+        stored = {"url": url, "key": key}
+        if old and old["key"] != key:
+            stored.update(old=old["key"], until=_after(300))
+        elif old.get("until", "") > now():
+            stored.update(old=old["old"], until=old["until"])
+        ref = oldref if old == stored else config.store_subscription(directory, json.dumps(stored).encode())
+        try:
+            with write(db):
+                db.execute("""INSERT INTO subscriptions VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                    destination=excluded.destination,expires=excluded.expires,verified_at=excluded.verified_at""",
+                    (sub, name, ref, expires, verified))
+                # First subscription after an outage can claim undelivered backlog.
+                db.execute("""INSERT OR IGNORE INTO deliveries(event_id,subscription_id,state,next_at)
+                    SELECT id,?,'pending',? FROM outbox o WHERE name=? AND active AND NOT EXISTS(
+                        SELECT 1 FROM deliveries d WHERE d.event_id=o.id AND d.state='accepted')""", (sub, now(), name))
+                db.execute("""UPDATE deliveries SET state='pending',attempts=0,next_at=? WHERE subscription_id=?
+                    AND state='retired' AND event_id IN (SELECT id FROM outbox WHERE active AND name='research.requested')
+                    AND event_id IN (SELECT id FROM research_jobs WHERE state='pending')""", (now(),sub))
+        except BaseException:
+            if ref != oldref:
+                config.remove_subscription(directory, ref)
+            raise
+        if oldref and oldref != ref:
+            config.remove_subscription(directory, oldref)
     return {"id": sub, "refreshBefore": expires, "cursor": None, "truncated": False}
 
 
-def send(destination, sub, ident, name, created_at, data):
-    stored = json.loads(_protect(destination, decrypt=True))
+def _send(stored, row):
     keys = [stored["key"]]
     if stored.get("until", "") > now():
         keys.append(stored["old"])
-    _post(stored["url"], keys, sub, ident, {"eventId": ident, "name": name,
-          "timestamp": created_at, "cursor": None, "data": data})
+    _post(stored["url"], keys, row["subscription_id"], row["event_id"],
+          {"eventId": row["event_id"], "name": row["name"], "timestamp": row["created_at"],
+           "cursor": None, "data": json.loads(row["payload"])})
 
 
 def tick(db):
-    from . import assistant
-
-    alert = monitor_alerts.tick(db)
-    recovered = assistant.recover(db, check_unclaimed=True)
-    if not db.execute(
-        """SELECT 1 FROM assistant_jobs j JOIN assistant_subscriptions s ON s.expires>?
-                      LEFT JOIN assistant_events e ON e.job_id=j.id AND e.sub_id=s.id
-                      WHERE j.state='pending' AND (e.job_id IS NULL OR (e.state IN ('sending','pending')
-                      AND e.next_at<=?)) LIMIT 1""",
-        (now(), now()),
-    ).fetchone():
-        return alert or recovered
-    stamp = now()
-
-    with write(db):
-        db.execute(
-            """INSERT OR IGNORE INTO assistant_events(job_id,sub_id,state,next_at)
-                   SELECT j.id,s.id,'pending',? FROM assistant_jobs j CROSS JOIN assistant_subscriptions s
-                   WHERE j.state='pending' AND s.expires>?""",
-            (stamp, stamp),
-        )
-        row = db.execute(
-            """SELECT e.*,s.destination,j.case_id,j.created_at,p.label,
-                   (SELECT count(*) FROM assistant_interruptions i WHERE i.job_id=j.id) AS generation
-                   FROM assistant_events e
-                   JOIN assistant_subscriptions s ON s.id=e.sub_id JOIN assistant_jobs j ON j.id=e.job_id
-                   CROSS JOIN assistant_profile p WHERE p.enabled AND s.expires>? AND e.state IN ('pending','sending')
-                   AND e.next_at<=? AND j.state='pending' ORDER BY e.next_at LIMIT 1""",
-            (stamp, stamp),
-        ).fetchone()
+    # Read the immutable secret under the rotation lock before releasing it for network I/O.
+    with _subscription_lock, write(db):
+        row = db.execute("""SELECT d.*,s.destination,o.name,o.payload,o.created_at FROM deliveries d
+            JOIN outbox o ON o.id=d.event_id JOIN subscriptions s ON s.id=d.subscription_id
+            WHERE o.active AND s.expires>? AND s.destination<>'' AND d.next_at<=? AND d.state IN ('pending','sending')
+            ORDER BY d.next_at,d.rowid LIMIT 1""", (now(), now())).fetchone()
         if not row:
-            return
-        if row["attempts"] >= MAX_ATTEMPTS:
-            db.execute(
-                "UPDATE assistant_events SET state='unconfirmed' WHERE job_id=? AND sub_id=?",
-                (row["job_id"], row["sub_id"]),
-            )
-            return
+            return None
+        ident, sub = row["event_id"], row["subscription_id"]
+        attempts = row["attempts"] + 1
+        if attempts > MAX_ATTEMPTS:
+            db.execute("UPDATE deliveries SET state='failed' WHERE event_id=? AND subscription_id=?", (ident, sub))
+            return ident
+        db.execute("UPDATE deliveries SET state='sending',attempts=?,next_at=? WHERE event_id=? AND subscription_id=?",
+                   (attempts, _after(60), ident, sub))
         try:
-            job = assistant._item(db, row["job_id"])
-            assistant._current_event(db, job)
-        except ValueError:
-            db.execute(
-                "UPDATE assistant_events SET state='retired' WHERE job_id=? AND sub_id=?",
-                (row["job_id"], row["sub_id"]),
-            )
-            return
-        db.execute(
-            "UPDATE assistant_events SET state='sending',attempts=attempts+1,next_at=? WHERE job_id=? AND sub_id=?",
-            (_after(60), row["job_id"], row["sub_id"]),
-        )
-    job_id = row["job_id"]
-    generation = row["generation"]
-    ident = job_id if not generation else f"{job_id}.{generation}"
-    rejection = None
+            destination = json.loads(config.read_subscription(_directory(db), row["destination"]))
+        except (OSError, ValueError):
+            destination = None
+    code = None
     try:
-        send(row["destination"],row["sub_id"],ident,EVENT,row["created_at"],
-             {"job_id": job_id,"case_id": row["case_id"],"label":row["label"]})
+        if destination is None:
+            raise ValueError("Unavailable subscription secret.")
+        _send(destination, row)
         state = "accepted"
     except (ValueError, OSError, http.client.HTTPException) as exc:
-        rejection = exc.status if isinstance(exc, CallbackRejected) else None
-        if rejection == 410:
-            state = "retired"
-        elif rejection == 413 or row["attempts"] + 1 >= MAX_ATTEMPTS:
-            state = "failed"
-        else:
-            state = "pending"
-    with write(db):
-        if rejection == 410:
-            # A replacement destination can be registered while delivery is in flight.
-            expired = db.execute(
-                "UPDATE assistant_subscriptions SET expires=?,destination=x'' WHERE id=? AND destination=?",
-                (now(), row["sub_id"], row["destination"]),
-            )
-            if not expired.rowcount:
+        code = exc.status if isinstance(exc, CallbackRejected) else None
+        state = "retired" if code == 410 else "failed" if code == 413 or attempts >= MAX_ATTEMPTS else "pending"
+    with _subscription_lock, write(db):
+        if code == 410:
+            if not db.execute("UPDATE subscriptions SET expires=? WHERE id=? AND destination=?",
+                              (now(), sub, row["destination"])).rowcount:
                 state = "pending"
-        db.execute(
-            """UPDATE assistant_events SET state=?,accepted_at=?,next_at=?
-                   WHERE job_id=? AND sub_id=? AND state='sending' AND attempts=?
-                   AND (SELECT count(*) FROM assistant_interruptions i WHERE i.job_id=assistant_events.job_id)=?""",
-            (
-                state,
-                now() if state == "accepted" else None,
-                _after(min(3600, 30 * 2 ** row["attempts"])),
-                job_id,
-                row["sub_id"],
-                row["attempts"] + 1,
-                generation,
-            ),
-        )
+        db.execute("""UPDATE deliveries SET state=?,accepted_at=?,next_at=? WHERE event_id=? AND subscription_id=?
+            AND state='sending' AND attempts=?""",
+            (state, now() if state == "accepted" else None, _after(min(3600, 30 * 2 ** (attempts - 1))),
+             ident, sub, attempts))
     return ident
+
+
+def record_receipt(db, event_id, surface, reference, outcome="observed"):
+    if (surface not in {"scheduled_run", "main_dot", "phone_lock_screen"} or outcome not in {"observed", "not_received"}
+            or not isinstance(reference, str) or not 1 <= len(reference.strip()) <= 800):
+        raise ValueError("Supply the observed surface, outcome and a reference.")
+    with write(db):
+        db.execute("""INSERT INTO delivery_receipts VALUES(?,?,?,?,?) ON CONFLICT(event_id,surface) DO UPDATE SET
+            outcome=excluded.outcome,reference=excluded.reference,observed_at=excluded.observed_at
+            WHERE delivery_receipts.outcome='not_received' AND excluded.outcome='observed'""",
+            (event_id, surface, outcome, reference, now()))
+
+
+def status(db):
+    return {"subscriptions": db.execute("SELECT count(*) FROM subscriptions WHERE expires>? AND destination<>''", (now(),)).fetchone()[0],
+            "deliveries": [dict(r) for r in db.execute("SELECT * FROM deliveries ORDER BY rowid DESC LIMIT 100")],
+            "receipts": [dict(r) for r in db.execute("SELECT * FROM delivery_receipts ORDER BY observed_at DESC LIMIT 100")]}
