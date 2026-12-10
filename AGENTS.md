@@ -1,3 +1,7 @@
+## Product decisions
+
+Read [the canonical product and core design](docs/PRODUCT.md) before planning, discussing, or implementing changes. Record every new product trade-off in that document in place. Do not create separate product design documents.
+
 ## Git attribution
 
 Omit automatic AI co-author trailers, attribution footers, and session links from commit messages and pull request titles or descriptions. Preserve existing authorship and human co-author credits.
