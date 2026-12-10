@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from stockinsight import db, evidence, research, universe
+from stockinsight import agent_tasks, assistant_mcp, db, evidence, research, universe
 
 
 class Research(unittest.TestCase):
@@ -226,3 +226,79 @@ class Research(unittest.TestCase):
         research.claim(self.conn, follow["job_id"], self.owner)
         source = research.read(self.conn, follow["job_id"], self.owner, saved["passage_ids"][0])
         self.assertEqual((source["locator"], source["financial"]["value"]), ("/units/USD/0/val", "100"))
+
+    def test_worker_protocol_freezes_plan_caps_returns_and_rotates_receipts(self):
+        ref = self.save("quarterly revenue")
+        job = research.ask(self.conn,"Does growth predict returns?",claim_type="stock_selection")
+        def rpc(name, expect_error=False, **args):
+            reply = assistant_mcp.rpc(self.conn,"tools/call",{"name":name,"arguments":args},role="worker")
+            self.assertEqual(reply["isError"],expect_error,reply["content"])
+            return None if expect_error else json.loads(reply["content"][0]["text"])
+        with db.write(self.conn):
+            private = agent_tasks.enqueue(self.conn,"portfolio_graph",{"secret":"positions"},scope="portfolio",
+                                          lane="batch",stamp=db.now(),ttl=600)
+        private_lease = agent_tasks.claim(self.conn,"portfolio")["lease"]
+        rpc("task_context",True,task_id=private,lease=private_lease)
+        rpc("plan_research",True,task_id=private,lease=private_lease,plan={})
+        pulled = rpc("claim_task")
+        lease = {k:pulled[k] for k in ("task_id","lease")}
+        self.assertEqual((pulled["kind"],pulled["task_id"]),("research",job["job_id"]))
+        ctx = rpc("task_context",**lease)
+        self.assertEqual(ctx["requested_claim"],"stock_selection")
+        rpc("claim_research",job_id=lease["task_id"],worker_key=lease["lease"])
+        rpc("list_evidence",True,**lease)
+        rpc("read_evidence",True,**lease,passage_id=ref)
+        plan = dict(claim_type="stock_selection",competing_explanation="Industry momentum explains returns.",
+                    falsifier="A fixed universe fails to outperform its industry benchmark after costs.")
+        rpc("plan_research",True,**lease,plan=plan | {"claim_type":"fact_check"})
+        saved = rpc("plan_research",**lease,plan=plan)
+        self.assertIn("delisted_returns",saved["missing"])
+        self.assertFalse(saved["sources"][0]["restatement_point_in_time"])
+        self.assertEqual(rpc("plan_research",**lease,plan=plan),saved)
+        rpc("plan_research",True,**lease,plan=plan | {"falsifier":"A different test"})
+        rpc("read_evidence",**lease,passage_id=ref)
+        result = dict(passage_ids=[ref],calculation_ids=[],hypothesis="A growth observation to track.",
+                      alternative="Industry momentum remains untested.",next_check="Track a frozen cohort.")
+        rpc("fail_task",**lease)
+        rpc("submit_task",True,**lease,result=result)
+        with patch.object(agent_tasks,"now",return_value=agent_tasks.shift(db.now(),16)):
+            second = rpc("claim_task")
+            other = {k:second[k] for k in lease}
+            self.assertNotEqual(lease["lease"],other["lease"])
+            rpc("read_evidence",True,**lease,passage_id=ref)
+            rpc("submit_task",True,**other,result=result)
+            rpc("read_evidence",**other,passage_id=ref)
+            for too_high in ("candidate","validated"):
+                rpc("submit_task",True,**other,result=result | {"conclusion_level":too_high})
+            rpc("submit_task",True,**other,result=result | {"rival_status":"weakened"})
+            rpc("submit_task",True,**other,result=result | {"sample":{"eligible":2,"observed":3,"denominator_passage_id":ref}})
+            rpc("submit_task",**other,result=result)
+            self.assertEqual(rpc("submit_task",**other,result=result),{"state":"done"})
+        finding = research.case(self.conn,job["case_id"])["jobs"][0]["result"]
+        self.assertEqual(finding["conclusion_level"],"exploratory")
+        self.assertFalse(finding["audit"]["return_signal_validated"])
+        self.assertIn("cited_sample_denominator",finding["audit"]["missing"])
+        self.assertEqual(rpc("claim_task"),{})
+
+    def test_citation_subset_can_lower_preflight_ceiling(self):
+        quote = self.save("publisher interpretation")
+        primary = evidence.capture(self.conn,origin="fed_monetary",title="Official statement",
+                                   source_url="https://example.org/official",raw=b"Original statement",
+                                   passages=[{"locator":"body","text":"Original statement"}])["passage_ids"][0]
+        job = research.ask(self.conn,"Which operating mechanism fits?",claim_type="operating_mechanism")
+        owner = agent_tasks.claim(self.conn,"public")
+        j,token = owner["task_id"],owner["lease"]
+        plan = research.preflight(self.conn,j,token,dict(claim_type="operating_mechanism",
+                                  competing_explanation="A temporary timing effect",falsifier="Reversal next period"))
+        self.assertEqual(plan["ceiling"],"candidate")
+        for ref in (quote,primary):
+            research.read(self.conn,j,token,ref)
+        result = dict(passage_ids=[quote],calculation_ids=[],hypothesis="A candidate mechanism.",
+                      alternative="Timing remains plausible.",next_check="Check the next disclosure.",conclusion_level="candidate")
+        with self.assertRaisesRegex(ValueError,"ceiling"):
+            agent_tasks.submit(self.conn,"public",j,token,result,research.apply)
+        result.update(passage_ids=[primary],rival_status="supported",rival_passage_ids=[primary])
+        agent_tasks.submit(self.conn,"public",j,token,result,research.apply)
+        saved = research.case(self.conn,job["case_id"])["jobs"][0]["result"]
+        self.assertEqual(saved["conclusion_level"],"candidate")
+        self.assertEqual(saved["audit"]["rival_status"],"supported")

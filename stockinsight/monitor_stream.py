@@ -55,10 +55,11 @@ def _sources(db):
 
 def _decide(source, item, listings):
     uncertainty = "The source establishes the reported facts. Financial impact requires further evidence."
-    if source.kind in {"filing", "issuer"}:
-        hits = [row for row in listings if row.get("cik") == source.cik]
+    if source.kind in {"filing", "issuer","edgar"}:
+        cik = item.get("cik") or source.cik
+        hits = [row for row in listings if cik and row.get("cik") == cik]
         reason = "A watched issuer published an official announcement."
-        if source.kind == "filing":
+        if source.kind in {"filing","edgar"}:
             reason = "A watched issuer filed a periodic or current report."
             uncertainty = "The SEC index establishes the form and accession. The filing's terms require the actual document."
     elif source.kind == "halt":
@@ -67,7 +68,7 @@ def _decide(source, item, listings):
         if not hits or len({(r["listing_exchange"], r["security_type"]) for r in hits}) != 1:
             return None
         reason = "An exchange trading halt or resumption affects a watched listing."
-    elif source.kind in {"macro", "calendar"}:
+    elif source.kind in {"macro", "calendar","regulation"}:
         return ("The agency published a release or updated its official schedule.", uncertainty, [])
     else:
         return None
@@ -81,6 +82,8 @@ def record(db, source, item, raw, received_at, listings, *, baseline=False, reco
     external = str(item["external_id"])
     url = item.get("url") or source.url
     key = json.dumps([source.id, external], ensure_ascii=False)
+    if source.kind=="edgar" and item.get("cik"):
+        key = json.dumps(["sec:"+item["cik"], external])
     if source.kind in {"issuer","news"} and url != source.url:
         link = urlsplit(url)
         key = urlunsplit((link.scheme.lower(),link.netloc.lower(),link.path,link.query,""))
@@ -107,15 +110,28 @@ def record(db, source, item, raw, received_at, listings, *, baseline=False, reco
     aliases = listing_groups(hits)
     subjects = set(aliases.values())
     instrument_id = subjects.pop() if len(subjects) == 1 else None
-    issuer_cik = source.cik if source.kind in {"filing","issuer"} else None
+    issuer_cik = source.cik if source.kind in {"filing","issuer"} else item.get("cik")
     title, excerpt = item["title"], item["text"]
-    retain = source.kind in {"filing","macro","calendar"} and bool(db.execute("PRAGMA database_list").fetchone()[2])
+    public_feed = source.kind in {"filing","macro","calendar","regulation","edgar"} or source.id in monitor_feeds.SOURCES
+    retain = public_feed and bool(db.execute("PRAGMA database_list").fetchone()[2])
     capture = evidence.capture(db, source_url=source.url, title=title, raw=raw,
                                passages=[{"text": excerpt, "locator": external}], published_at=published,
                                received_at=received_at, instrument_id=instrument_id, issuer_cik=issuer_cik, origin=source.id,
                                retention="full" if retain else "excerpt")
     passages = capture["passage_ids"]
-    if prior and prior["source_id"] != source.id and not (decision and prior["kind"] == "news" and source.kind == "issuer"):
+    lane, admission_reason = None, "baseline"
+    if not baseline:
+        if published and published > received_at:
+            lane, admission_reason = "archive","future_publication"
+        else:
+            lane, admission_reason = routing.admission(db,source,item,listings,decision,received_at)
+            if recovery and lane=="fast":
+                lane, admission_reason = "batch","catch_up_official"
+    promote = prior and (
+        prior["lane"]=="archive" and lane in {"fast","batch"}
+        or decision and (prior["kind"]=="news" and source.kind=="issuer"
+                         or prior["lane"] in (None,"batch") and source.kind in {"edgar","filing"}))
+    if prior and prior["source_id"] != source.id and not promote:
         # A second feed linking the very same article adds a witness. A newly
         # confirmed issuer publication can promote an earlier news lead.
         db.executemany("INSERT OR IGNORE INTO event_evidence VALUES(?,?,?,?,?,?)",
@@ -129,17 +145,16 @@ def record(db, source, item, raw, received_at, listings, *, baseline=False, reco
                       uncertainty=uncertainty, previous_alert_id=prior["alert_id"] if prior else None,
                       evidence_status="publisher_report" if source.kind=="news" else "primary",
                       source=source.id, source_url=url, evidence_url=source.url, passage_ids=passages, issuer_cik=issuer_cik,
-                      published_at=published, occurred_at=item.get("occurred_at"), observed_at=received_at)
-    lane = None
-    if not baseline and (not published or published <= received_at) and (decision or source.kind == "news"):
-        hard = decision and source.kind in {"filing","issuer","halt"}
-        lane = "fast" if hard and not recovery else "batch"
+                      published_at=published, publication_date=item.get("publication_date"),
+                      occurred_at=item.get("occurred_at"), observed_at=received_at)
     db.execute("""INSERT INTO event_versions
         (event_id,version,source_id,external_id,digest,published_at,occurred_at,received_at,title,summary,url,kind,
-         qualification,structured_facts,sequence,updated_at,lane,recovery,source_symbols) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+         qualification,structured_facts,sequence,updated_at,lane,recovery,source_symbols,admission_reason,publication_date)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (event_id,version,source.id,external,digest,published,item.get("occurred_at"),received_at,title,
          excerpt,url,source.kind,"baseline" if baseline else "candidate",json.dumps(report,ensure_ascii=False) if report else None,
-         item.get("sequence"),item.get("updated_at"),lane,recovery if lane else None,json.dumps(item.get("symbols",[]))))
+         item.get("sequence"),item.get("updated_at"),lane,recovery if lane in ("fast","batch") else None,
+         json.dumps(item.get("symbols",[])),admission_reason,item.get("publication_date")))
     db.executemany("INSERT INTO event_evidence VALUES(?,?,?,?,?,?)", [(event_id,version,p,source.id,external,digest) for p in passages])
     return True
 
@@ -357,7 +372,8 @@ def coverage(db):
         (SELECT max(claimed_at) FROM agent_claims WHERE scope='public') AS last_claim,
         (SELECT count(*) FROM agent_tasks WHERE scope='public' AND state='expired'
           AND deadline BETWEEN ? AND ?) AS expired_last_hour""", (_shift(stamp,-3600),stamp)).fetchone()
-    return {"sources": sources, "gaps": gaps,"worker":queue,"worker_activity":dict(activity)}
+    return {"sources": sources, "gaps": gaps,"worker":queue,"worker_activity":dict(activity),
+            "latency":routing.latency(db,stamp)}
 
 
 def dashboard(db):

@@ -217,3 +217,57 @@ class AnalysisPipelineTests(unittest.TestCase):
                                     fetch=lambda *_: (_ for _ in ()).throw(TimeoutError()))
         self.assertEqual(len(routing.inbox(self.conn)["items"]),1)
         self.assertEqual(self.conn.execute("SELECT failures FROM feed_state").fetchone()[0],5)
+
+    def test_general_admission_copy_backpressure_and_fast_reservation(self):
+        general = monitor_feeds.SOURCES["bbc_world"]
+        def add(source, ident, title, **extra):
+            item = dict(external_id=ident,title=title,text=title,url="https://example.org/"+ident,**extra)
+            monitor_stream.record(self.conn,source,item,title.encode(),self.stamp,[])
+        with db.write(self.conn):
+            add(general,"noise","Weekend sailing")  # 'ai' is only a substring.
+            add(general,"lead","New semiconductor policy")
+            add(general,"copy","New semiconductor policy")
+        self.articles(60)
+        for _ in range(6):
+            self.tick(300)
+        rows = self.conn.execute("SELECT external_id,lane,task_id FROM event_versions WHERE source_id=? ORDER BY rowid",(general.id,)).fetchall()
+        self.assertEqual([(r[0],r[1],bool(r[2])) for r in rows],
+                         [("noise","archive",False),("lead","batch",True),("copy","archive",False)])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM agent_tasks").fetchone()[0],4)
+        with patch.dict(os.environ,STOCKINSIGHT_BATCH_CLAIMS_PER_HOUR="0"):
+            with db.write(self.conn):
+                add(monitor_feeds.SOURCES["fed_monetary"],"decision","Agency release",published_at=self.stamp)
+            self.tick(0)
+            job = self.rpc("claim_task")
+            self.assertEqual(self.rpc("task_context",task_id=job["task_id"],lease=job["lease"])["items"][0]["source"],"fed_monetary")
+            self.assertFalse(self.rpc("claim_task"))
+            self.tick(91)
+            msg = routing.inbox(self.conn)["items"][0]
+            self.assertEqual(routing.report(self.conn,msg["alert_id"])["evidence_status"],"source_only")
+
+    def test_three_stage_latency_uses_digest_receipt_and_counts_missing_times(self):
+        with db.write(self.conn):
+            for ident, published in (("a",agent_tasks.shift(self.stamp,-120)),("b",None)):
+                item = dict(external_id=ident,title=ident,text=ident,published_at=published)
+                monitor_stream.record(self.conn,self.wire,item,b"article",self.stamp,[])
+        with patch.dict(os.environ,STOCKINSIGHT_DIGEST_INTERVAL_MINUTES="15"):
+            self.tick(300)
+            owner = self.rpc("claim_task")
+            lease = {k:owner[k] for k in ("task_id","lease")}
+            ctx = self.rpc("task_context",**lease)
+            self.tick(30)
+            self.rpc("submit_task",**lease,result={"findings":[self.results(ctx["items"],"market",2)]})
+            self.tick(570)
+        group, = routing.latency(self.conn,self.stamp)["groups"]
+        self.assertEqual(group["awaiting_delivery"],2)
+        self.assertEqual(group["stages"]["decision_to_delivery"]["samples"],0)
+        digest = routing.inbox(self.conn)["items"][0]["alert_id"]
+        self.tick(60)
+        self.conn.execute("INSERT INTO delivery_receipts VALUES(?,?,?,?,?)",(digest,"main_dot","observed","seen",self.stamp))
+        group, = routing.latency(self.conn,self.stamp)["groups"]
+        stats = group["stages"]
+        self.assertEqual((group["within_target"],group["awaiting_delivery"]),(1,0))
+        for stage,n,seconds in (("publication_to_receipt",1,120),("receipt_to_first_claim",2,300),
+                                ("receipt_to_decision",2,330),("decision_to_inbox",2,570),
+                                ("decision_to_delivery",2,630),("publication_to_delivery",1,1080)):
+            self.assertEqual((stats[stage]["samples"],stats[stage]["mean_seconds"]),(n,seconds))

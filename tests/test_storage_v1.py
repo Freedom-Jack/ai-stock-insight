@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from stockinsight import backup, config, db, evidence, ownership, portfolio, research
+from stockinsight import agent_tasks, backup, config, db, evidence, ownership, portfolio, research
 from tests.test_portfolio_v1 import packet
 
 
@@ -27,7 +27,7 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             conn.execute("INSERT INTO outbox(id,name,payload,created_at) VALUES('old','alert.qualified','{}',?)",(db.now(),))
         with closing(db.connect(self.path)) as conn:
-            self.assertEqual(db.schema_version(conn),2)
+            self.assertEqual(db.schema_version(conn),len(db.migrations()))
             self.assertEqual(conn.execute("SELECT id FROM outbox").fetchone()[0],"old")
             self.assertFalse(conn.execute("PRAGMA foreign_key_check").fetchall())
         invalid = "CREATE TABLE transient(id INTEGER); INSERT INTO absent VALUES(1);"
@@ -35,7 +35,7 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 db.connect(self.path)
         with closing(db.connect(self.path)) as conn:
-            self.assertEqual(db.schema_version(conn), 2)
+            self.assertEqual(db.schema_version(conn),len(db.migrations()))
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_schema WHERE name='transient'").fetchone())
         old = self.root / "old.sqlite3"
         with closing(sqlite3.connect(old)) as conn:
@@ -56,6 +56,24 @@ class StorageTests(unittest.TestCase):
             self.assertNotEqual(other.returncode, 0)
             self.assertIn("running scheduler", other.stderr)
         subprocess.run(argv, capture_output=True, check=True, timeout=15)
+
+    def test_v2_active_research_requeues_once_and_old_lease_loses_access(self):
+        with patch.object(db,"migrations",return_value=db.migrations()[:2]), closing(db.connect(self.path)) as conn:
+            stamp = db.now()
+            conn.execute("INSERT INTO research_cases VALUES('case-old',NULL,NULL,'Review disclosure',?)",(stamp,))
+            conn.execute("""INSERT INTO research_jobs(id,case_id,ordinal,request_key,question,cutoff,frozen_seq,
+                         state,owner,lease_until,created_at) VALUES('old','case-old',1,'req','Review disclosure',?,0,
+                         'running',?,'9999',?)""",(stamp,agent_tasks.digest("old-worker-capability"),stamp))
+        with closing(db.connect(self.path)) as conn:
+            self.assertIsNone(conn.execute("SELECT owner FROM research_jobs WHERE id='old'").fetchone()[0])
+            with self.assertRaises(ValueError):
+                research.sources(conn,"old","old-worker-capability")
+            job = agent_tasks.claim(conn,"public")
+            self.assertEqual((job["task_id"],job["kind"]),("old","research"))
+            self.assertFalse(agent_tasks.claim(conn,"public"))
+            agent_tasks.submit(conn,"public","old",job["lease"],{"reason":"No original at cutoff",
+                               "next_check":"Open follow-up"},research.apply)
+            self.assertEqual(research.case(conn,"case-old")["jobs"][0]["state"],"gap")
 
     def test_refuses_shared_workspace_and_linked_database(self):
         self.path.parent.mkdir(mode=0o700)

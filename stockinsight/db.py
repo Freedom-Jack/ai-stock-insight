@@ -49,7 +49,8 @@ def migrations():
     base = "CREATE TABLE migrations(version INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TEXT NOT NULL);"
     parts = [base] + [(folder / (name + ".sql")).read_text(encoding="utf-8")
                       for name in ("watchlists", "research", "monitor", "delivery")]
-    return ("\n".join(parts), (folder / "analysis.sql").read_text(encoding="utf-8"))
+    return ("\n".join(parts), *((folder / name).read_text(encoding="utf-8")
+                                 for name in ("analysis.sql", "research_tasks.sql")))
 
 
 def _apply(conn, script):

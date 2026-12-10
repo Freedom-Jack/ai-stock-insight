@@ -12,8 +12,8 @@ from . import monitor_feeds as feeds
 from .agent_tasks import shift
 from .db import instant, now
 
-ALPACA = feeds.Source("alpaca_news","https://data.alpaca.markets/v1beta1/news","news",30)
-FINNHUB = feeds.Source("finnhub_general","https://finnhub.io/api/v1/news","news",60)
+ALPACA = feeds.Source("alpaca_news","https://data.alpaca.markets/v1beta1/news","news",30,general=True)
+FINNHUB = feeds.Source("finnhub_general","https://finnhub.io/api/v1/news","news",60,general=True)
 MERGERS = feeds.Source("finnhub_mergers",FINNHUB.url,"news",120)
 ET = ZoneInfo("America/New_York")
 

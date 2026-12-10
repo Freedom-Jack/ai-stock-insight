@@ -23,18 +23,25 @@ import {
 
 let selected = new URLSearchParams(location.search).get('instrument_id') || '';
 const key = () => crypto.randomUUID();
+const levels = { exploratory: '探索性判断', candidate: '候选结论', legacy_ungraded: '历史记录 · 未分级' };
+const safeguards = { frozen_passage:'冻结原文', primary_disclosure:'一级披露', timestamped_event:'事件公开时刻',
+  actionable_prices:'可成交价格', benchmark_returns:'同期基准收益', historical_universe:'当时可选股票池',
+  delisted_returns:'退市收益', as_reported_financials:'当时已披露的财务版本', costs:'交易成本',
+  out_of_sample:'独立样本外检验', cited_sample_denominator:'有出处的样本分母', preregistered_method:'预先登记的研究方法' };
 function openJob(row) {
   drawer('研究节点', async () => {
     const c = await api('research/cases/' + encodeURIComponent(row.case_id)),
       job = c.jobs.find((j) => j.id === row.id),
       r = job.result;
     return group(
-      line(tag(states[job.state] || job.state, 'violet'), row.ticker && tag(row.ticker)),
+      line(tag(levels[r?.conclusion_level] || states[job.state] || job.state, 'violet'), row.ticker && tag(row.ticker)),
       h('h2.detail-title', job.question),
       h('small', '信息截止 ' + date(job.cutoff)),
       facts('当时判断', r?.hypothesis || r?.reason || '等待研究结果。'),
       facts('其他解释与反证', r?.alternative),
       facts('下一步验证', r?.next_check),
+      facts('预先约定的证伪条件', r?.preflight?.falsifier),
+      facts('尚缺的数据保障', r?.audit?.missing?.map((item) => safeguards[item] || item).join(' · ')),
       (r?.calculations || []).map((calc) =>
         h(
           'section.fact',
@@ -97,14 +104,19 @@ function ask(instruments, selectedId, reload) {
       instruments.map((m) => h('option', { value: m.id }, m.ticker || m.id)),
     );
     listing.value = selectedId;
+    const claim = h('select', Object.entries({
+      '': '由研究助手判定', fact_check: '事实核查', operating_mechanism: '经营机制',
+      event_study: '事件研究', stock_selection: '选股因子', market_timing: '择时',
+    }).map(([value, title]) => h('option', { value }, title)));
     const cutoff = h('input', { placeholder: '可选，含时区偏移' }),
       requestKey = key();
     return form(
-      [field('研究问题', question), field('关联标的', listing), field('信息截止时间', cutoff)],
+      [field('研究问题', question), field('主张类型', claim), field('关联标的', listing), field('信息截止时间', cutoff)],
       '提交研究',
       async () => {
         await api('research', {
           question: question.value.trim(),
+          claim_type: claim.value || null,
           instrument_id: listing.value || null,
           cutoff: cutoff.value.trim() || null,
           request_key: requestKey,
@@ -172,7 +184,7 @@ export async function research() {
             topic: j.ticker,
             title: j.question,
             caption: j.conclusion,
-            state: states[j.state],
+            state: levels[j.conclusion_level] || states[j.state],
             open: () => openJob(j),
           })),
           ...notes.map((n) => ({

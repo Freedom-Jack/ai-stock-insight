@@ -118,6 +118,36 @@ class MonitorPipelineTests(unittest.TestCase):
         self.assertIsNone(calendar.get("published_at"))
 
 class IssuerScopeTests(unittest.TestCase):
+    def test_market_edgar_scope_and_day_precision_register(self):
+        with closing(db.connect(":memory:")) as conn:
+            source = feeds.SOURCES["edgar_8k"]
+            stamp = db.instant("2025-04-02T12:10:00Z")
+            accession = "0000000001-25-000012"
+            raw = f"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+              <id>urn:tag:sec.gov,2008:accession-number={accession}</id><category term="8-K"/>
+              <title>8-K filing</title><updated>2025-04-02T08:09:00-04:00</updated>
+              <link href="https://www.sec.gov/Archives/edgar/data/1/000000000125000012/{accession}-index.htm"/>
+              </entry></feed>""".encode()
+            item, = feeds.parse(source,raw)
+            fr = feeds.SOURCES["federal_register"]
+            packet = json.dumps({"results":[dict(title="Proposed rule",type="Proposed Rule",abstract=None,
+                agencies=[{"slug":feeds.FR_AGENCIES[0]}],publication_date="2025-04-02",document_number="2025-12345",
+                html_url="https://www.federalregister.gov/documents/2025/04/02/2025-12345/example")]}).encode()
+            rule, = feeds.parse(fr,packet)
+            self.assertEqual(rule["publication_date"],"2025-04-02")
+            self.assertNotIn("occurred_at",rule)
+            with db.write(conn):
+                engine.record(conn,source,item,raw,stamp,[])
+                engine.record(conn,fr,rule,packet,stamp,[])
+                form4 = feeds.SOURCES["edgar_form4"]
+                own, = feeds.parse(form4,raw.replace(b'term="8-K"',b'term="4"'))
+                engine.record(conn,form4,own,raw,stamp,[])
+            rows = conn.execute("SELECT event_id,lane,published_at FROM event_versions ORDER BY rowid").fetchall()
+            self.assertEqual([(r[1],r[2]) for r in rows],[("batch",None),("batch",None),("archive",None)])
+            case = engine.investigate(conn,rows[0][0],1)
+            self.assertEqual(conn.execute("SELECT issuer_cik FROM research_cases WHERE id=?",(case["case_id"],)).fetchone()[0],
+                             "0000000001")
+
     def test_two_named_snapshots_resolve_to_one_issuer_research_scope(self):
         import tempfile
         from pathlib import Path

@@ -1,12 +1,11 @@
 """Research cases over a frozen view of public evidence, shared by the workbench and MCP."""
 
-import hashlib
 import json
 import secrets
 from contextlib import nullcontext
-from datetime import datetime, timedelta
+from pydantic import TypeAdapter
 
-from . import evidence
+from . import agent_tasks as tasks, evidence, research_harness as harness
 from .db import instant, now, uid, write
 
 
@@ -18,10 +17,6 @@ def _text(value, label, limit):
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise ValueError(f"Invalid {label}.")
     return value.strip()
-
-
-def _digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def _listing_cik(conn, instrument_id, cutoff):
@@ -39,7 +34,7 @@ def _scope_at(conn, row, cutoff):
     return item
 
 
-def _schedule(conn, case_id, question, key, cutoff, refs):
+def _schedule(conn, case_id, question, key, cutoff, refs, claim_type=None):
     from .assistant_events import enqueue
 
     created = now()
@@ -69,11 +64,16 @@ def _schedule(conn, case_id, question, key, cutoff, refs):
         "INSERT INTO job_passages(job_id,passage_id,assigned) VALUES(?,?,1)",
         [(job, ref) for ref in dict.fromkeys(refs)],
     )
+    if claim_type is not None and claim_type not in harness.REQUIRES:
+        raise ValueError("Unknown research claim type.")
+    context = dict(job_id=job, case_id=case_id, question=question, cutoff=cutoff, requested_claim=claim_type)
+    tasks.enqueue(conn, "research", context, scope="public", lane="research", stamp=created,
+                  ttl=7*86400, ident=job)
     enqueue(conn, "research.requested", job, {"job_id": job, "case_id": case_id, "label": question})
     return {"case_id": case_id, "job_id": job}
 
 
-def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, request_key=None, passage_ids=()):
+def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, request_key=None, passage_ids=(), claim_type=None):
     question = _text(question, "question", 2000)
     key = "ask:" + (_text(request_key, "request key", 256) if request_key is not None else uid("request"))
     with _tx(conn):
@@ -94,6 +94,7 @@ def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, req
                 or old["instrument_id"] != instrument_id
                 or (issuer_cik is not None and old["issuer_cik"] != issuer_cik)
                 or (cutoff and old["cutoff"] != instant(cutoff))
+                or claim_type != _context(conn, old["id"]).get("requested_claim")
                 or assigned != set(passage_ids)
             ):
                 raise ValueError("Research request key already used for another request.")
@@ -113,15 +114,19 @@ def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, req
                 AND (? IS NULL OR i.id=?)""",
                 (issuer_cik, instrument_id, instrument_id),
             ).fetchone()
+            if not proven and not instrument_id and isinstance(passage_ids,(list,tuple)):
+                proven = conn.execute("""SELECT 1 FROM documents d JOIN passages p ON p.document_id=d.id
+                    WHERE d.issuer_cik=? AND d.origin='edgar_8k' AND p.id IN (SELECT value FROM json_each(?))
+                    LIMIT 1""",(issuer_cik,json.dumps(passage_ids))).fetchone()
             if not proven:
-                raise ValueError("Research requires a verified watched issuer.")
+                raise ValueError("Research requires a verified issuer identity.")
         elif instrument_id:
             issuer_cik = _listing_cik(conn,instrument_id,at)
         conn.execute(
             "INSERT INTO research_cases VALUES(?,?,?,?,?)",
             (case_id, instrument_id, issuer_cik, question, stamp),
         )
-        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else stamp, passage_ids)
+        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else stamp, passage_ids, claim_type)
 
 
 def follow_up(conn, case_id, question, request_key, *, cutoff=None, passage_ids=None):
@@ -157,7 +162,7 @@ def follow_up(conn, case_id, question, request_key, *, cutoff=None, passage_ids=
                     "SELECT passage_id FROM job_passages WHERE job_id=? AND assigned=1", (previous[0],)
                 )
             ]
-        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else now(), passage_ids)
+        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else now(), passage_ids, _context(conn, previous[0]).get("requested_claim"))
 
 
 def list_cases(conn):
@@ -192,7 +197,7 @@ def _job(conn, ident):
 def _worker(key):
     if not isinstance(key, str) or not 16 <= len(key) <= 200:
         raise ValueError("Supply a per-job worker key of at least 16 characters.")
-    return _digest(key)
+    return tasks.digest(key)
 
 
 def _result(conn, job):
@@ -204,46 +209,78 @@ def _result(conn, job):
             "SELECT result FROM financial_calculations WHERE job_id=? AND id=?", (job["id"], ref)
         ).fetchone()
         calculations.append({"receipt": ref, **json.loads(calc[0])})
+    if saved["state"] == "accepted":
+        saved.setdefault("conclusion_level", "legacy_ungraded")
     return {**saved, "citations": citations, "calculations": calculations}
 
 
-def _authorize(conn, job_id, worker_key):
-    row = _job(conn, job_id)
-    if (
-        row["state"] != "running"
-        or row["lease_until"] <= now()
-        or not secrets.compare_digest(row["owner"] or "", _worker(worker_key))
-    ):
-        raise ValueError("A current research lease is required.")
-    return row
+def _context(conn, job_id):
+    row = conn.execute("SELECT context FROM agent_tasks WHERE id=? AND scope='public' AND kind='research'",
+                       (job_id,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def _authorize(conn, job_id, worker_key, *, planned=True):
+    tasks.authorize(conn, "public", job_id, worker_key)
+    job = _job(conn, job_id)
+    if planned and not job["preflight"]:
+        raise ValueError("Record the research preflight before reading evidence or submitting a finding.")
+    return job
+
+
+def task_context(conn, context):
+    job = _job(conn, context["job_id"])
+    frozen_plan = json.loads(job["preflight"]) if job["preflight"] else None
+    return {**context, "issuer_cik":job["issuer_cik"], "instrument_id":job["instrument_id"],
+            "plan":frozen_plan, "plan_schema":harness.Plan.model_json_schema(),
+            "result_schema":TypeAdapter(harness.Finding | harness.Gap).json_schema(),
+            "instructions":"Use plan_research(task_id, lease, plan) before reading or comparing evidence. "
+                           "Use list_evidence, read_evidence and compare_financials with task_id and lease. "
+                           "Submit a finding or an empty-evidence gap via submit_task."}
+
+
+def preflight(conn, task_id, lease, plan):
+    proposal = harness.Plan.model_validate(plan).model_dump()
+    with _tx(conn):
+        job = _authorize(conn, task_id, lease, planned=False)
+        requested = _context(conn, task_id).get("requested_claim")
+        if requested and proposal["claim_type"] != requested:
+            raise ValueError("Claim type differs from the commissioned research question.")
+        if job["preflight"]:
+            saved = json.loads(job["preflight"])
+            if any(saved[k] != v for k,v in proposal.items()) or saved.get("legacy"):
+                raise ValueError("Frozen plan is immutable. Open a follow-up for a different method.")
+            return saved
+        origins = [s["origin"] for s in _sources(conn,job,origins_only=True)]
+        manifests = [harness.capability(origin) for origin in origins]
+        saved = dict(**proposal, sources=manifests, cutoff=job["cutoff"], planned_at=now(),
+                     **harness.assess(proposal["claim_type"], manifests))
+        conn.execute("UPDATE research_jobs SET preflight=? WHERE id=?", (tasks.encoded(saved),task_id))
+        return saved
 
 
 def claim(conn, job_id, worker_key):
+    """Compatibility adapter for v1 clients. The task queue owns even this lease."""
     owner = _worker(worker_key)
     with _tx(conn):
         job = _job(conn, job_id)
-        if job["state"] in ("accepted", "gap"):
-            return {"state": job["state"], "case_id": job["case_id"]}
-        stamp = now()
-        if job["state"] == "running" and job["owner"] != owner and job["lease_until"] > stamp:
-            raise ValueError("Another worker holds the research lease.")
-        if job["owner"] and job["owner"] != owner:
-            conn.execute("UPDATE job_passages SET was_read=0 WHERE job_id=?", (job_id,))
-            conn.execute("DELETE FROM financial_calculations WHERE job_id=?", (job_id,))
-        until = instant((datetime.fromisoformat(stamp) + timedelta(minutes=15)).isoformat())
-        conn.execute(
-            "UPDATE research_jobs SET state='running',owner=?,lease_until=? WHERE id=?", (owner, until, job_id)
-        )
-        return {
-            "job_id": job_id,
-            "case_id": job["case_id"],
-            "question": job["question"],
-            "cutoff": job["cutoff"],
-            "lease_until": until,
-            "state": "running",
-            "instrument_id": job["instrument_id"],
-            "issuer_cik": job["issuer_cik"],
-        }
+        if job["state"] in ("accepted","gap"):
+            return {"state":job["state"], "case_id":job["case_id"]}
+        row = conn.execute("SELECT * FROM agent_tasks WHERE id=? AND scope='public' AND kind='research'",
+                           (job_id,)).fetchone()
+        if row["state"] == "leased" and row["lease_until"] > tasks.now() and row["lease"] == owner:
+            until = row["lease_until"]
+        else:
+            claimed = tasks.claim_selected(conn, "public", "research", job_id, worker_key)
+            if not claimed:
+                raise ValueError("Research lease unavailable.")
+            until = claimed["lease_until"]
+            if not job["preflight"] and not _context(conn,job_id).get("requested_claim"):
+                conn.execute("UPDATE research_jobs SET preflight=? WHERE id=?",
+                             (tasks.encoded(dict(legacy=True, claim_type="unclassified", ceiling="exploratory",
+                                                 cutoff=job["cutoff"])),job_id))
+        return dict(job_id=job_id, state="running", lease_until=until,
+                    **{k:job[k] for k in ("case_id","question","cutoff","instrument_id","issuer_cik")})
 
 
 def _belongs(scope, passage):
@@ -265,31 +302,24 @@ def _passage(conn, job, ref):
 
 
 def sources(conn, job_id, worker_key):
-    job = _authorize(conn, job_id, worker_key)
+    return _sources(conn, _authorize(conn, job_id, worker_key))
+
+
+def _sources(conn, job, *, origins_only=False):
+    job_id = job["id"]
+    fields = "DISTINCT d.origin" if origins_only else "p.id,d.title,p.locator,d.source_url,d.origin"
+    order = (" ORDER BY d.origin" if origins_only else
+             " ORDER BY EXISTS(SELECT 1 FROM job_passages a WHERE a.job_id=:job AND a.passage_id=p.id AND a.assigned=1) DESC, d.seq DESC,p.rowid LIMIT 200")
     return [
         dict(r)
         for r in conn.execute(
-            """SELECT p.id,d.title,p.locator,d.source_url FROM passages p
-        JOIN documents d ON d.id=p.document_id WHERE d.seq<=? AND d.received_at<=? AND p.available_at<=?
-        AND (d.published_at IS NULL OR d.published_at<=?) AND ((? IS NULL AND ? IS NULL) OR d.issuer_cik=?
-            OR (d.instrument_id=? AND (d.issuer_cik IS NULL OR ? IS NULL OR d.issuer_cik=?)) OR EXISTS(
-            SELECT 1 FROM job_passages a WHERE a.job_id=? AND a.passage_id=p.id AND a.assigned=1))
-        ORDER BY EXISTS(SELECT 1 FROM job_passages a WHERE a.job_id=? AND a.passage_id=p.id AND a.assigned=1) DESC,
-                 d.seq DESC,p.rowid LIMIT 200""",
-            (
-                job["frozen_seq"],
-                job["cutoff"],
-                job["cutoff"],
-                job["cutoff"],
-                job["instrument_id"],
-                job["issuer_cik"],
-                job["issuer_cik"],
-                job["instrument_id"],
-                job["issuer_cik"],
-                job["issuer_cik"],
-                job_id,
-                job_id,
-            ),
+            f"""SELECT {fields} FROM passages p JOIN documents d ON d.id=p.document_id
+        WHERE d.seq<=:frozen_seq AND d.received_at<=:cutoff AND p.available_at<=:cutoff
+        AND (d.published_at IS NULL OR d.published_at<=:cutoff) AND ((:instrument_id IS NULL AND :issuer_cik IS NULL)
+            OR d.issuer_cik=:issuer_cik OR (d.instrument_id=:instrument_id AND
+            (d.issuer_cik IS NULL OR :issuer_cik IS NULL OR d.issuer_cik=:issuer_cik)) OR EXISTS(
+            SELECT 1 FROM job_passages a WHERE a.job_id=:job AND a.passage_id=p.id AND a.assigned=1))""" + order,
+            {**job, "job":job_id},
         )
     ]
 
@@ -333,100 +363,75 @@ def compare(conn, job_id, worker_key, current, baseline):
         return {"receipt": ref, **result}
 
 
-def accept(conn, job_id, worker_key, passage_ids, calculation_ids, hypothesis, alternative, next_check):
-    if (
-        not isinstance(passage_ids, list)
-        or not 1 <= len(passage_ids) <= 16
-        or not isinstance(calculation_ids, list)
-        or len(calculation_ids) > 16
-    ):
-        raise ValueError("Supply read passages and optional calculation receipts.")
-    for refs in (passage_ids, calculation_ids):
-        if not all(isinstance(k, str) for k in refs) or len(set(refs)) != len(refs):
-            raise ValueError("Invalid or duplicate reference.")
-    for text in (hypothesis, alternative, next_check):
-        if not isinstance(text, str) or len(text) > 3000:
-            raise ValueError("Invalid research narrative.")
-    if not calculation_ids and not hypothesis.strip():
-        raise ValueError("Supply a research conclusion.")
-    signature = _digest(
-        json.dumps([passage_ids, calculation_ids, hypothesis, alternative, next_check], ensure_ascii=False)
-    )
-    with _tx(conn):
-        job = _job(conn, job_id)
-        if job["state"] == "accepted":
-            if job["selection_hash"] != signature or not secrets.compare_digest(
-                job["owner"], _worker(worker_key)
-            ):
-                raise ValueError("This accepted result is immutable.")
-            return _result(conn, job)
-        job = _authorize(conn, job_id, worker_key)
-        for ref in passage_ids:
-            if not conn.execute(
-                "SELECT 1 FROM job_passages WHERE job_id=? AND passage_id=? AND was_read=1", (job_id, ref)
-            ).fetchone():
+def apply(conn, row, context, result, stamp):
+    job = _job(conn, row["id"])
+    if "reason" in result:
+        gap = harness.Gap.model_validate(result)
+        if _sources(conn, job):
+            raise ValueError("Eligible evidence exists. Inspect it before submitting a research result.")
+        saved = dict(state="gap", gap_code="no_eligible_evidence", **gap.model_dump(),
+                     passage_ids=[], calculation_ids=[])
+    else:
+        if not job["preflight"]:
+            raise ValueError("Research preflight required.")
+        finding = harness.Finding.model_validate(result)
+        refs, calcs = finding.passage_ids, finding.calculation_ids
+        if len(set(refs)) != len(refs) or len(set(calcs)) != len(calcs):
+            raise ValueError("Duplicate research reference.")
+        if not calcs and not finding.hypothesis.strip():
+            raise ValueError("Supply a research conclusion.")
+        passages = []
+        for ref in refs:
+            if not conn.execute("SELECT 1 FROM job_passages WHERE job_id=? AND passage_id=? AND was_read=1",
+                                (job["id"], ref)).fetchone():
                 raise ValueError("A citation must be read by the assigned worker.")
-            _passage(conn, job, ref)
-        for ref in calculation_ids:
-            row = conn.execute(
-                "SELECT * FROM financial_calculations WHERE job_id=? AND id=?", (job_id, ref)
-            ).fetchone()
-            if not row or not {row["current_ref"], row["baseline_ref"]}.issubset(passage_ids):
+            passages.append(_passage(conn, job, ref))
+        for ref in calcs:
+            pair = conn.execute("SELECT current_ref,baseline_ref FROM financial_calculations WHERE job_id=? AND id=?",
+                                (job["id"], ref)).fetchone()
+            if not pair or not set(pair).issubset(refs):
                 raise ValueError("A calculation must cite both inputs from this assignment.")
-        result = dict(
-            job_id=job_id,
-            case_id=job["case_id"],
-            state="accepted",
-            hypothesis=hypothesis,
-            alternative=alternative,
-            next_check=next_check,
-            passage_ids=passage_ids,
-            calculation_ids=calculation_ids,
-            cutoff=job["cutoff"],
-        )
-        return _finish(conn, job_id, result, signature)
+        plan = json.loads(job["preflight"])
+        audit = harness.audit(plan, finding, passages)
+        saved = dict(state="accepted", **finding.model_dump(exclude={"sample","conclusion_level","rival_status","rival_passage_ids"}),
+                     preflight=plan, audit=audit, conclusion_level=audit["level"])
+    _finish(conn, job, saved, stamp)
 
 
-def _finish(conn, job_id, result, signature):
-    conn.execute(
-        "UPDATE research_jobs SET state=?,result=?,selection_hash=?,accepted_at=?,lease_until=NULL WHERE id=?",
-        (result["state"], json.dumps(result), signature, now(), job_id),
-    )
-    conn.execute("UPDATE outbox SET active=0 WHERE id=?", (job_id,))
-    conn.execute(
-        "UPDATE deliveries SET state='retired' WHERE event_id=? AND state IN ('pending','sending')",
-        (job_id,),
-    )
-    return _result(conn, _job(conn, job_id))
+def _finish(conn, job, result, stamp):
+    result.update(job_id=job["id"], case_id=job["case_id"], cutoff=job["cutoff"])
+    conn.execute("UPDATE research_jobs SET state=?,result=?,accepted_at=? WHERE id=?",
+                 (result["state"], tasks.encoded(result), stamp, job["id"]))
+    conn.execute("UPDATE outbox SET active=0 WHERE id=?", (job["id"],))
+    conn.execute("UPDATE deliveries SET state='retired' WHERE event_id=? AND state IN ('pending','sending')",
+                 (job["id"],))
+
+
+def expired(conn, task_id, stamp):
+    _finish(conn, _job(conn,task_id), dict(state="gap", gap_code="worker_timeout",
+            reason="Research assignment expired before a result was accepted.",
+            next_check="Open a follow-up to retry.", passage_ids=[], calculation_ids=[]), stamp)
+
+
+def _legacy_submit(conn, job_id, worker_key, result, old_selection):
+    job = _job(conn, job_id)
+    if job["selection_hash"] and job["state"] in ("accepted","gap"):
+        if tasks.digest(old_selection) == job["selection_hash"] and secrets.compare_digest(job["owner"],_worker(worker_key)):
+            return _result(conn, job)
+        raise ValueError("This historical result is immutable.")
+    tasks.submit(conn,"public",job_id,worker_key,result,apply)
+    return _result(conn, _job(conn,job_id))
+
+
+def accept(conn, job_id, worker_key, passage_ids, calculation_ids, hypothesis, alternative, next_check):
+    result = dict(passage_ids=passage_ids, calculation_ids=calculation_ids, hypothesis=hypothesis,
+                  alternative=alternative, next_check=next_check)
+    return _legacy_submit(conn,job_id,worker_key,result,json.dumps(list(result.values()),ensure_ascii=False))
 
 
 def close_gap(conn, job_id, worker_key, reason, next_check):
-    """Close an empty frozen assignment without creating an evidence-backed investment finding."""
-    reason = _text(reason, "evidence gap description", 1000)
-    next_check = _text(next_check, "next evidence check", 1000)
-    signature = _digest(json.dumps(["gap", reason, next_check]))
-    with _tx(conn):
-        job = _job(conn, job_id)
-        if job["state"] == "gap":
-            if job["selection_hash"] != signature or not secrets.compare_digest(
-                job["owner"], _worker(worker_key)
-            ):
-                raise ValueError("This recorded gap is immutable.")
-            return _result(conn, job)
-        if sources(conn, job_id, worker_key):
-            raise ValueError("Eligible evidence exists. Inspect it before submitting a research result.")
-        result = dict(
-            state="gap",
-            job_id=job_id,
-            case_id=job["case_id"],
-            cutoff=job["cutoff"],
-            gap_code="no_eligible_evidence",
-            reason=reason,
-            next_check=next_check,
-            passage_ids=[],
-            calculation_ids=[],
-        )
-        return _finish(conn, job_id, result, signature)
+    return _legacy_submit(conn,job_id,worker_key,dict(reason=reason,next_check=next_check),
+                          json.dumps(["gap",reason,next_check]))
 
 
 def capture_public(conn, job_id, worker_key, provider):

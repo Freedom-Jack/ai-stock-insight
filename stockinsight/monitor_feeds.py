@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
@@ -25,6 +25,12 @@ class Source:
     interval: int
     cik: str | None = None
     symbol: str | None = None
+    general: bool = False
+
+
+FR_AGENCIES = ("industry-and-security-bureau", "trade-representative-office-of-united-states")
+FR_URL = "https://www.federalregister.gov/api/v1/documents.json?" + urlencode(
+    {"conditions[agencies][]": FR_AGENCIES, "order":"newest", "per_page":100}, doseq=True)
 
 
 SOURCES = {s.id: s for s in (
@@ -35,9 +41,13 @@ SOURCES = {s.id: s for s in (
     Source("bls_calendar", "https://www.bls.gov/schedule/news_release/bls.ics", "calendar", 21600),
     Source("bea_calendar", "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics", "calendar", 21600),
     Source("nasdaq_halts", "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts", "halt", 60),
-    Source("cnbc", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114", "news", 90),
-    Source("bbc_world", "https://feeds.bbci.co.uk/news/world/rss.xml", "news", 90),
-    Source("bbc_technology", "https://feeds.bbci.co.uk/news/technology/rss.xml", "news", 90),
+    Source("cnbc", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114", "news", 90,general=True),
+    Source("bbc_world", "https://feeds.bbci.co.uk/news/world/rss.xml", "news", 90,general=True),
+    Source("bbc_technology", "https://feeds.bbci.co.uk/news/technology/rss.xml", "news", 90,general=True),
+    Source("federal_register", FR_URL, "regulation", 600),
+    *(Source("edgar_" + name, "https://www.sec.gov/cgi-bin/browse-edgar?" + urlencode(
+        dict(action="getcurrent",type=form,owner="only" if form=="4" else "include",count=100,output="atom")), "edgar", 60)
+      for name,form in (("8k","8-K"), ("form4","4"), ("13d","SCHEDULE 13D"))),
     Source("issuer_news", "https://nvidianews.nvidia.com/cats/press_release.xml", "issuer", 600, "0001045810"),
     Source("nvda_events", "https://investor.nvidia.com/rss/event.aspx", "issuer", 3600, "0001045810"),
     Source("anthropic_ir", "https://investor.anthropic.com/rss/PressRelease.aspx", "issuer", 600, "0002130357"),
@@ -95,10 +105,14 @@ def _halt(node):
             "title": symbol + (" · trade resumption" if resumed else " · trading halt")}
 
 
-def _rss(source, raw):
+def _xml(raw):
     if b"\x00" in raw or re.search(rb"<!\s*(DOCTYPE|ENTITY)\b", raw, re.I):
         raise ValueError("Unsupported RSS declarations.")
-    root = ElementTree.fromstring(raw)
+    return ElementTree.fromstring(raw)
+
+
+def _rss(source, raw):
+    root = _xml(raw)
     channel = root.find("channel")
     if root.tag != "rss" or channel is None or channel.find("title") is None:
         raise ValueError("Unrecognized RSS channel.")
@@ -116,9 +130,60 @@ def _rss(source, raw):
             except ValueError:
                 published = instant(parsedate_to_datetime(published.strip()).isoformat())
         item = dict(external_id=identity, title=title, text=summary or title, url=link, published_at=published)
+        categories = [el.text.strip() for el in node.findall("category") if el.text and el.text.strip()]
+        if categories:
+            item["categories"] = categories
         if source.kind == "halt":
             item.update(_halt(node))
         yield item
+
+
+def _edgar_page(raw):
+    root = _xml(raw)
+    ns = "{http://www.w3.org/2005/Atom}"
+    if root.tag != ns + "feed":
+        raise ValueError("Expected an EDGAR Atom feed.")
+    entries = root.findall(ns+"entry")
+    items = {}
+    oldest = None
+    for entry in entries:
+        updated = instant(entry.findtext(ns+"updated"))
+        oldest = min(oldest,updated) if oldest else updated
+        form = entry.find(ns+"category").attrib["term"]
+        if form.removesuffix("/A") not in {"8-K","4","SCHEDULE 13D"}:
+            continue
+        ident = entry.findtext(ns+"id","").rsplit("=",1)[-1]
+        link = entry.find(ns+"link").attrib["href"]
+        path = urlsplit(link)
+        parts = path.path.split("/")
+        if (not re.fullmatch(r"\d{10}-\d{2}-\d{6}", ident) or path.hostname != "www.sec.gov"
+                or parts[1:4] != ["Archives","edgar","data"] or len(parts)<7 or not parts[4].isdigit()):
+            raise ValueError("Invalid EDGAR filing identity.")
+        title = entry.findtext(ns+"title","").strip()
+        if not title:
+            raise ValueError("EDGAR filing lacks a title.")
+        published = entry.findtext(ns+"published")
+        item = dict(external_id=ident,title=title,text=_text(entry.findtext(ns+"summary","")) or title,
+                    url=link,form=form,cik=parts[4].zfill(10) if form.removesuffix("/A")=="8-K" else None,
+                    updated_at=updated,published_at=instant(published) if published else None)
+        # Ownership filings can list both reporting and subject entities under one accession.
+        if ident not in items or title<items[ident]["title"]:
+            items[ident] = item
+    return list(items.values()), oldest if len(entries)>=100 else None
+
+
+def _register(source, raw):
+    rows = json.loads(raw)["results"]
+    if not isinstance(rows,list):
+        raise ValueError("Expected Federal Register documents.")
+    for row in rows:
+        if not set(FR_AGENCIES).intersection(a.get("slug") for a in row["agencies"]):
+            raise ValueError("Federal Register returned a document outside the agency filter.")
+        url = _url(row["html_url"],None)
+        if not url or not row["document_number"] or not row["title"]:
+            raise ValueError("Incomplete Federal Register document.")
+        yield dict(external_id=row["document_number"],title=row["title"],text=row["abstract"] or row["title"],
+                   url=url,publication_date=date.fromisoformat(row["publication_date"]).isoformat(),document_type=row["type"])
 
 
 def _calendar(source, raw):
@@ -192,12 +257,14 @@ def _fed_calendar(raw, received_at):
 
 
 def parse(source, raw, received_at=None):
-    parser = {"calendar": _calendar, "filing": _filings}.get(source.kind, _rss)
+    parser = {"calendar": _calendar, "filing": _filings, "regulation":_register}.get(source.kind, _rss)
     try:
         if source.id == "fed_calendar":
             return _fed_calendar(raw, received_at or now())
+        if source.kind == "edgar":
+            return _edgar_page(raw)[0]
         return list(parser(source, raw))
-    except (KeyError, TypeError, OverflowError, IndexError, ElementTree.ParseError) as exc:
+    except (KeyError, TypeError, AttributeError, OverflowError, IndexError, ElementTree.ParseError) as exc:
         raise ValueError("Unrecognized public source data.") from exc
 
 
@@ -221,7 +288,7 @@ def fetch(source, state):
                 return market_feeds.halt_history(source,state,stamp)
             halt_resume = {"watermark":last,"cursor":{"historical_next":True},"window_verified":True}
     headers = {"User-Agent": "StockInsight/1.0"}
-    if source.kind == "filing":
+    if source.kind in {"filing","edgar"}:
         contact = os.getenv("STOCKINSIGHT_SEC_CONTACT", "").strip()
         if not contact:
             raise ValueError("Configure STOCKINSIGHT_SEC_CONTACT for SEC coverage.")
@@ -243,8 +310,15 @@ def fetch(source, state):
         if response.status == 304 and not any(name.startswith("If-") for name in headers):
             raise ValueError("Unexpected unconditional 304.")
         received = now()
-        return dict(**(halt_resume or {}),status=response.status, raw=raw, received_at=received,
-                    items=parse(source, raw, received) if response.status == 200 else [],
+        extra = halt_resume or {}
+        if response.status == 200 and source.kind=="edgar":
+            items, oldest = _edgar_page(raw)
+            last = state.get("watermark")
+            if oldest and last and oldest>last:
+                extra["gap"] = "EDGAR latest page does not reach the previous poll."
+        else:
+            items = parse(source,raw,received) if response.status==200 else []
+        return dict(**extra,status=response.status, raw=raw, received_at=received,items=items,
                     etag=response.getheader("ETag") or (state.get("etag") if response.status == 304 else None),
                     last_modified=response.getheader("Last-Modified") or (state.get("last_modified") if response.status == 304 else None))
     finally:

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import db, evidence, monitor_stream, portfolio_xray, preferences, research, routing, universe, workbench
+from . import db, evidence, monitor_stream, portfolio_xray, preferences, research, research_harness, routing, universe, workbench
 
 
 class Input(BaseModel):
@@ -28,6 +28,7 @@ class Positions(Input):
 
 class Question(Input):
     question: str
+    claim_type: research_harness.Claim | None = None
     instrument_id: str | None = None
     cutoff: str | None = None
     request_key: str

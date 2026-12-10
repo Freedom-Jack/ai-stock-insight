@@ -18,11 +18,17 @@ Linux 部署使用专用的非 root `stockinsight` 账号。在 `/opt/stockinsig
 | `STOCKINSIGHT_NEWS_DELAY_SECONDS` | 可选 Alpaca 新闻授权延迟。留空时先请求当前窗口，403 后尝试延迟 901 秒，成功则保存该延迟。账户权限升级后可设 0 重新探测。 |
 | `FINNHUB_API_KEY` | 可选免费账号 key。60 秒查询全市场 general news，120 秒检查并购新闻和已识别的 USD 个股，使用日期窗口回补。general 和 merger 的历史完整性无法确认时记缺口。Finnhub 请求全局至少间隔 1.1 秒。 |
 | `STOCKINSIGHT_SEC_CONTACT` | 用于 SEC 数据请求的联系邮箱。 |
-| `STOCKINSIGHT_DIGEST_TIMES` | 美东每日简报时刻，默认 `08:30,16:15`，按当地夏令时切换。有待交付内容时出报。 |
+| `STOCKINSIGHT_DIGEST_INTERVAL_MINUTES` | T2 简报周期，1–10080 分钟，按 UTC 固定边界合并，优先于每日时刻。两项均留空时每 60 分钟，有内容才交付。 |
+| `STOCKINSIGHT_DIGEST_TIMES` | 可选美东每日时刻，例如 `08:30,16:15`，随夏令时切换。已定时的报告保留其到期时刻。 |
+| `STOCKINSIGHT_BATCH_CLAIMS_PER_HOUR` | 公共普通批次每小时领取额度，0–12，默认 12。设 0 暂停普通分诊，继续采集，Fast 与研究有独立额度。 |
 | `STOCKINSIGHT_WATCHLIST_FILE`、`STOCKINSIGHT_WATCHLIST_NAME` | 可选本地证券 CSV 与名单标识。 |
 | `STOCKINSIGHT_IBKR_WATCHLIST_IDS`、`STOCKINSIGHT_IBKR_CA_FILE` | 可选本地 Client Portal 只读名单选择及 CA。 |
 
 Alpaca 的时间窗和页 token 与当页证据同事务提交，重复页面去重。可通过 Monitor 健康接口检查 watermark、provider_delay、replaying 与历史缺口，再比对事件 published_at 与 received_at。可回查来源补抓停机窗口，来源失败采用退避。三次连续失败后，Main inbox 会收到健康告警。[Alpaca 新闻参数与权限](https://docs.alpaca.markets/us/reference/news-3) · [IEX 成交](https://docs.alpaca.markets/us/reference/stocklatesttrades-1) · [Finnhub Market News / Company News](https://finnhub.io/docs/api)
+
+全市场 EDGAR Latest Filings 用同一 SEC 联系配置，每分钟按 8-K、Form 4、Schedule 13D 读取最新一页。8-K 与个股 submissions 按 accession 归并；未确定发行人敞口的全市场 Form 4 归档。最新页未覆盖上次轮询会记录缺口。Federal Register 每 10 分钟查 BIS 与 USTR 的最新已刊文件，出版日不推算为分钟级时间。现有按 CIK 启用的发行人 RSS 保留原始公告覆盖，统一使用 RSS 适配器。FOMC 会议日历保留官方 HTML 及完整性检查，格式失配会显示覆盖故障。[SEC Latest Filings 与 RSS](https://www.sec.gov/about/secrss.shtml) · [Federal Register API](https://www.federalregister.gov/developers/documentation/api/v1)
+
+Status、`/api/v1/monitor/health` 和 MCP `monitor_health` 提供分段延迟。先看各段样本数，再查看公开到收件、收件到首次领取及完成研判、研判到回调接受或观察的耗时。原件降级数、缺回执和已确认超时分别计数。纯拉取交付需要主助手观察回执才能计入已证实交付。
 
 组合透视默认优先复用覆盖所选交易日的本地行情归档，缺少归档时按日期下载公开美股日线。设 `refresh:false` 只读缓存，设 `true` 主动刷新。行情获取失败时可继续查看缺口及完成产业链研究。只有组合连接能够领取 `portfolio_claim_task`。Wealthfolio 只读导入另需 `uv sync --locked --extra fiscal` 和显式配置的上游地址。
 
@@ -32,6 +38,7 @@ Alpaca 的时间窗和页 token 与当页证据同事务提交，重复页面去
 
 - **Main** 订阅 `alert.qualified`，以 `get_alert(alert_id)` 读取并交付。纯拉取客户端保存 `list_reports(after="0")` 返回的 next_cursor，在实际处理后推进。digest 和 catch_up 均含成员分析及报告引用。每页最多 25 项，有 next_offset 时用 read_report_page 继续读取。
 - **Worker** 在平台侧开启独立的静默任务。被唤醒或定时启动后依次调用 `claim_task`、`task_context`、`submit_task`，失败调用 `fail_task`。空领取即停止。任务上下文自带结果 JSON Schema。重复提交同一结果幂等；过期令牌不能写入。可接收事件的平台订阅 `agent.requested`，需要深研时再订阅 `research.requested`。快任务期限 90 秒，普通租约最长 180 秒，至多尝试三次。长时间无 Worker 时，硬事件按来源事实降级交付。
+- 两种唤醒共用上述领取循环。领取 research 后用 `plan_research(task_id, lease, plan)` 固定方法，再凭同一令牌读取段落、复算并提交。空证据可直接提交 reason 与 next_check。研究租约最长 15 分钟，每小时最多领取 12 次，新委托最长等待 7 天。升级前已完成的结论显示为历史未分级，进行中的旧客户端需重新领取。
 - **可选回调** 用 `STOCKINSIGHT_CALLBACK_HOSTS` 指定逗号分隔的精确域名或显式 `*.example.org` 后缀。默认兼容已有 ChatGPT/OpenAI 订阅；自定义名单会替换默认值。接收器需支持 challenge 和签名消息。没有兼容回调的助手可持续使用 MCP pull。无人值守定时、静默会话及手机提醒取决于各平台账号的实际能力。
 - 本地 stdio 可运行 `python -m stockinsight.desktop_mcp serve --personal`，用 `STOCKINSIGHT_DATA_DIR`、`STOCKINSIGHT_DESK_PORT` 指向同一服务。OpenAI Secure MCP Tunnel 可在 `MCP_EXTRA_HEADERS` 与 `MCP_DISCOVERY_EXTRA_HEADERS` 注入 `X-StockInsight-Key: env:STOCKINSIGHT_TUNNEL_AUTH`，该值仅配置在隧道客户端。
 

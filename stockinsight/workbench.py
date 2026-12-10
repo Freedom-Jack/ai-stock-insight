@@ -96,6 +96,7 @@ def timeline(conn, instrument_id="", q=""):
     return [dict(row) for row in conn.execute("""
         SELECT j.id,j.case_id,j.question,j.state,j.cutoff,coalesce(j.accepted_at,j.created_at) AS stamp,
                c.instrument_id,i.ticker,c.question AS topic,
+               CASE WHEN j.state='accepted' THEN coalesce(json_extract(j.result,'$.conclusion_level'),'legacy_ungraded') END AS conclusion_level,
                coalesce(json_extract(j.result,'$.hypothesis'),json_extract(j.result,'$.reason')) AS conclusion
         FROM research_jobs j JOIN research_cases c ON c.id=j.case_id
         LEFT JOIN instruments i ON i.id=c.instrument_id

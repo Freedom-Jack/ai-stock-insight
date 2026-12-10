@@ -20,11 +20,12 @@ def _health(db):
     desk = monitor_stream.coverage(db)
     status = assistant_events.status(db)
     status["receipts"] = [{k: r[k] for k in ("event_id","surface","outcome","observed_at")} for r in status["receipts"]]
-    jobs = db.execute("""SELECT id AS job_id,case_id,cutoff,state FROM research_jobs
-        WHERE state='pending' OR (state='running' AND lease_until<=?) ORDER BY created_at LIMIT 100""", (now(),))
+    jobs = db.execute("""SELECT j.id AS job_id,j.case_id,j.cutoff,j.state FROM research_jobs j
+        JOIN agent_tasks t ON t.id=j.id WHERE t.scope='public' AND t.deadline>? AND t.attempts<3
+        AND (t.state='ready' OR (t.state='leased' AND t.lease_until<=?)) ORDER BY j.created_at LIMIT 100""", (now(),now()))
     return {"sources": [{k: s[k] for k in ("source_id","coverage","last_success","next_due","watermark","provider_delay","replaying")}
                         for s in desk["sources"]], "worker":desk["worker"],
-            "gaps": desk["gaps"], "pending": [dict(r) for r in jobs], **status}
+            "latency":desk["latency"], "gaps": desk["gaps"], "pending": [dict(r) for r in jobs], **status}
 
 
 def _watchlist(db):
@@ -62,12 +63,26 @@ def _tools():
     }
 
 
+def _public_result(db,row,context,result,stamp):
+    if row["kind"]=="research":
+        return research.apply(db,row,context,result,stamp)
+    if row["kind"]=="triage":
+        return routing.apply(db,row,context,result,stamp)
+    raise ValueError("Unknown public assignment.")
+
+
+def _task_context(db,scope,task_id,lease):
+    task = agent_tasks.authorize(db,scope,task_id,lease)
+    ctx = json.loads(task["context"])
+    return research.task_context(db,ctx) if scope=="public" and task["kind"]=="research" else ctx
+
+
 def _agent_tools(scope):
     prefix = "portfolio_" if scope=="portfolio" else ""
-    handler = portfolio_xray.apply if scope=="portfolio" else routing.apply
+    handler = portfolio_xray.apply if scope=="portfolio" else _public_result
     return {
         prefix+"claim_task": (partial(agent_tasks.claim,scope=scope),(), "Claim the next available job. An empty object means no work."),
-        prefix+"task_context": (partial(agent_tasks.context,scope=scope),("task_id","lease"), "Read frozen evidence and result JSON schema."),
+        prefix+"task_context": (partial(_task_context,scope=scope),("task_id","lease"), "Read frozen evidence and result JSON schema."),
         prefix+"submit_task": (partial(agent_tasks.submit,scope=scope,apply=handler),("task_id","lease","result"), "Submit a structured result using the lease."),
         prefix+"fail_task": (partial(agent_tasks.fail,scope=scope),("task_id","lease"), "Release the lease for bounded retry.")
     }
@@ -76,7 +91,7 @@ def _agent_tools(scope):
 def _schema(fields):
     kinds = {key: ({"type": "array", "items": {"type": "string"}, "maxItems": 32}
                    if key in ("passage_ids", "calculation_ids") else {"type": "string"}) for key in fields}
-    for key in ("result","changes"):
+    for key in ("result","changes","plan"):
         if key in kinds:
             kinds[key] = {"type":"object"}
     return {"type": "object", "properties": kinds, "required": list(fields), "additionalProperties": False}
@@ -89,7 +104,7 @@ def rpc(db, method, params, *, portfolio_access=False, role="combined"):
         requested = params.get("protocolVersion")
         return {"protocolVersion": requested if requested in versions else versions[0],
                 "capabilities": {"tools": {}, "events": {}}, "serverInfo": {"name": "Stock Insight", "version": "2.0"},
-                "instructions": "Main: read each alert.qualified using get_alert, including digest items, or pull list_reports with a saved cursor. Worker: on a schedule or agent.requested, call claim_task, task_context, then submit_task or fail_task. Stop on an empty claim. Do background work silently. For research.requested use claim_research and submit cited findings or close_research_gap."}
+                "instructions": "Main: read each alert.qualified with get_alert or pull list_reports with a saved cursor. Worker: on a schedule, agent.requested or research.requested, use claim_task, task_context, submit_task or fail_task. Follow the task context for research preflight and evidence operations. Stop on an empty claim."}
     if method == "ping":
         return {}
     if method == "events/list":
@@ -117,11 +132,17 @@ def rpc(db, method, params, *, portfolio_access=False, role="combined"):
         tools = {k:v for k,v in tools.items() if k not in background}
     else:
         tools.update(_agent_tools("public"))
+        tools["plan_research"] = (research.preflight,("task_id","lease","plan"),"Freeze claim type, competing explanation and falsifier before inspecting evidence.")
     if portfolio_access:
         tools.update(_agent_tools("portfolio"))
         tools["portfolio_xray"] = (portfolio_xray.prepare,("ref",),"Read overlap and request a private dependency graph for a snapshot.")
     if method == "tools/list":
-        items = [{"name": name, "description": desc, "inputSchema": _schema(keys)} for name, (_, keys, desc) in tools.items()]
+        items = []
+        for name, (_, keys, desc) in tools.items():
+            if name in {"claim_research","close_research_gap","accept_research"}:
+                continue
+            keys = tuple({"job_id":"task_id","worker_key":"lease"}.get(k,k) for k in keys)
+            items.append({"name":name,"description":desc,"inputSchema":_schema(keys)})
         if portfolio_access:
             items.append(portfolio.tool_spec())
         return {"tools": items}
@@ -139,13 +160,16 @@ def rpc(db, method, params, *, portfolio_access=False, role="combined"):
             if name not in tools:
                 raise ValueError("Unknown tool.")
             operation, keys, _ = tools[name]
+            if "worker_key" in keys and "task_id" in args and "lease" in args and not ({"job_id","worker_key"} & args.keys()):
+                args = dict(args)
+                args["job_id"],args["worker_key"] = args.pop("task_id"),args.pop("lease")
             if args.keys() != set(keys):
                 raise ValueError("Invalid tool arguments.")
             for key, value in args.items():
                 if key in ("calculation_ids", "passage_ids"):
                     if not isinstance(value, list) or len(value) > 32 or any(not isinstance(v, str) or len(v) > 256 for v in value):
                         raise ValueError("Invalid reference list.")
-                elif key in ("changes","result"):
+                elif key in ("changes","result","plan"):
                     if not isinstance(value,dict):
                         raise ValueError("Expected a JSON object.")
                 elif not isinstance(value, str) or len(value) > 4096:
