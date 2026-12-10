@@ -8,19 +8,52 @@ Linux 部署使用专用的非 root `stockinsight` 账号。在 `/opt/stockinsig
 
 服务默认在用户专有目录生成浏览器凭据。用相同的服务账号、环境及 `--data-dir` 执行 `key web`、`key mcp` 或 `key portfolio`，在私有终端查看相应凭据。也可用 `STOCKINSIGHT_WEB_PASSWORD`、`STOCKINSIGHT_MCP_KEY`、`STOCKINSIGHT_PORTFOLIO_KEY` 独立提供。Linux 凭据目录和文件仅限当前服务用户，Windows 使用 NTFS 访问控制。
 
-## 监控来源
+## 采集与断档
 
-Fed、BLS、BEA、Nasdaq 和公共新闻源随服务轮询。SEC 需要由使用者提供可用于公开数据请求的联系邮箱 `STOCKINSIGHT_SEC_CONTACT`；该值用于 SEC 请求头。具有受支持 CIK 的自选公司会自动启用对应申报或已登记的发行人来源。Status 区分初始、最近成功、错误和重试。订阅限流、地区访问和空 feed 都会影响实际覆盖。
+无密钥可使用 Nasdaq 停复牌、Fed/BLS/BEA、CNBC 与 BBC World/Technology。新闻源并行保留，任一来源故障时其余来源继续采集。个股每 60 秒检查已解析 CIK 的 SEC submissions，最近申报覆盖停机数小时的窗口。SEC 联系邮箱用于公开数据 User-Agent，无需注册。Nasdaq 每分钟至多一次请求，跨日恢复时交替取当前及历史日期。间隔都是调度目标，发布延迟、上游配额、名单规模和网络会影响实际时效。[SEC 数据接口](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) · [Nasdaq 停牌源](https://www.nasdaqtrader.com/Trader.aspx?cid=ps21&id=TradeHaltRSS)
 
-`STOCKINSIGHT_WATCHLIST_FILE` 可指定一份证券名单 CSV，`STOCKINSIGHT_WATCHLIST_NAME` 指定名单标识。配置 `STOCKINSIGHT_IBKR_WATCHLIST_IDS` 后，服务从本地已登录 Client Portal 只读导入所选名单，受信 CA 可由 `STOCKINSIGHT_IBKR_CA_FILE` 指定。Portfolio 的 Wealthfolio 导入需要 `uv sync --locked --extra fiscal` 和显式配置的上游地址。
+| 配置 | 用途与默认 |
+| --- | --- |
+| `APCA_API_KEY_ID`、`APCA_API_SECRET_KEY` | 用户自己的免费 Alpaca 账号凭据。30 秒轮询全市场新闻，分页回查；60 秒批量获取已识别 USD 自选标的的 IEX 最近成交。IEX 的成交只覆盖该交易所。 |
+| `STOCKINSIGHT_NEWS_DELAY_SECONDS` | 可选 Alpaca 新闻授权延迟。留空时先请求当前窗口，403 后尝试延迟 901 秒，成功则保存该延迟。账户权限升级后可设 0 重新探测。 |
+| `FINNHUB_API_KEY` | 可选免费账号 key。60 秒查询全市场 general news，120 秒检查并购新闻和已识别的 USD 个股，使用日期窗口回补。general 和 merger 的历史完整性无法确认时记缺口。Finnhub 请求全局至少间隔 1.1 秒。 |
+| `STOCKINSIGHT_SEC_CONTACT` | 用于 SEC 数据请求的联系邮箱。 |
+| `STOCKINSIGHT_DIGEST_TIMES` | 美东每日简报时刻，默认 `08:30,16:15`，按当地夏令时切换。有待交付内容时出报。 |
+| `STOCKINSIGHT_WATCHLIST_FILE`、`STOCKINSIGHT_WATCHLIST_NAME` | 可选本地证券 CSV 与名单标识。 |
+| `STOCKINSIGHT_IBKR_WATCHLIST_IDS`、`STOCKINSIGHT_IBKR_CA_FILE` | 可选本地 Client Portal 只读名单选择及 CA。 |
 
-## MCP 与 Dot
+Alpaca 的时间窗和页 token 与当页证据同事务提交，重复页面去重。可通过 Monitor 健康接口检查 watermark、provider_delay、replaying 与历史缺口，再比对事件 published_at 与 received_at。可回查来源补抓停机窗口，来源失败采用退避。三次连续失败后，Main inbox 会收到健康告警。[Alpaca 新闻参数与权限](https://docs.alpaca.markets/us/reference/news-3) · [IEX 成交](https://docs.alpaca.markets/us/reference/stocklatesttrades-1) · [Finnhub Market News / Company News](https://finnhub.io/docs/api)
 
-将外部隧道或有鉴权的 HTTPS 反向代理指向 `http://127.0.0.1:8765/mcp`，向后端发送该 loopback Host。将研究凭据作为 `X-StockInsight-Key` 或 Bearer token 注入发现与后续 MCP 请求；在授权的组合连接中另加 `X-StockInsight-Portfolio-Key`。浏览器工作台可通过 SSH 本地端口转发使用。若单独为它配置反向代理，设置 `STOCKINSIGHT_WEB_ORIGIN` 为完整 HTTPS origin，并保持请求 Host 与此配置一致。
+组合透视默认优先复用覆盖所选交易日的本地行情归档，缺少归档时按日期下载公开美股日线。设 `refresh:false` 只读缓存，设 `true` 主动刷新。行情获取失败时可继续查看缺口及完成产业链研究。只有组合连接能够领取 `portfolio_claim_task`。Wealthfolio 只读导入另需 `uv sync --locked --extra fiscal` 和显式配置的上游地址。
 
-使用 OpenAI Secure MCP Tunnel 时，在隧道客户端配置本地 MCP URL，并在 `MCP_EXTRA_HEADERS` 和 `MCP_DISCOVERY_EXTRA_HEADERS` 中指定 `X-StockInsight-Key: env:STOCKINSIGHT_TUNNEL_AUTH`；该环境变量只提供给隧道进程。现有 stdio 客户端可执行 `python -m stockinsight.desktop_mcp serve --personal`，通过 `STOCKINSIGHT_DATA_DIR`、`STOCKINSIGHT_DESK_PORT` 指向已启动的 v1 服务。
+## 助手连接
 
-让 Dot 重新发现工具并订阅 `alert.qualified` 和 `research.requested`。服务验证 HTTPS 回调并签名发送。Status 展示各事件向各订阅投递的最新状态与尝试次数，真实主聊天与锁屏回执可分别记录。首次迁入 v1 或恢复到新目录都需重新配置凭据和订阅。
+标准入口为 `POST /mcp`。使用 Bearer 或 `X-StockInsight-Key`。初始化 Main 研究凭据用 `python -m stockinsight key mcp`，组合另初始化 `key portfolio`。设置不同的 `STOCKINSIGHT_WORKER_KEY` 后，后台连接使用 Worker key，Main 使用原 MCP key。未设置时同一连接可按任务分工。组合连接在基础凭据外另传 `X-StockInsight-Portfolio-Key`，单独配置 Worker 不会授予组合访问。
+
+- **Main** 订阅 `alert.qualified`，以 `get_alert(alert_id)` 读取并交付。纯拉取客户端保存 `list_reports(after="0")` 返回的 next_cursor，在实际处理后推进。digest 和 catch_up 均含成员分析及报告引用。每页最多 25 项，有 next_offset 时用 read_report_page 继续读取。
+- **Worker** 在平台侧开启独立的静默任务。被唤醒或定时启动后依次调用 `claim_task`、`task_context`、`submit_task`，失败调用 `fail_task`。空领取即停止。任务上下文自带结果 JSON Schema。重复提交同一结果幂等；过期令牌不能写入。可接收事件的平台订阅 `agent.requested`，需要深研时再订阅 `research.requested`。快任务期限 90 秒，普通租约最长 180 秒，至多尝试三次。长时间无 Worker 时，硬事件按来源事实降级交付。
+- **可选回调** 用 `STOCKINSIGHT_CALLBACK_HOSTS` 指定逗号分隔的精确域名或显式 `*.example.org` 后缀。默认兼容已有 ChatGPT/OpenAI 订阅；自定义名单会替换默认值。接收器需支持 challenge 和签名消息。没有兼容回调的助手可持续使用 MCP pull。无人值守定时、静默会话及手机提醒取决于各平台账号的实际能力。
+- 本地 stdio 可运行 `python -m stockinsight.desktop_mcp serve --personal`，用 `STOCKINSIGHT_DATA_DIR`、`STOCKINSIGHT_DESK_PORT` 指向同一服务。OpenAI Secure MCP Tunnel 可在 `MCP_EXTRA_HEADERS` 与 `MCP_DISCOVERY_EXTRA_HEADERS` 注入 `X-StockInsight-Key: env:STOCKINSIGHT_TUNNEL_AUTH`，该值仅配置在隧道客户端。
+
+## Cloudflare Tunnel 与 Access
+
+使用独立 MCP 子域名。先创建命名隧道和 Access self-hosted application，应用覆盖整个子域名，Service Auth 策略只包含为该助手签发的服务令牌。浏览器工作台可通过 SSH 转发访问。需要额外的工作台子域名时，为其启用用户身份 Access 策略，并设置 `STOCKINSIGHT_WEB_ORIGIN=https://desk.example.org`。
+
+本机管理的隧道可使用以下 ingress，然后运行 `cloudflared tunnel ingress validate`、`cloudflared tunnel route dns <UUID> mcp.example.org`，将 cloudflared 作为系统服务运行。[Tunnel 路由](https://developers.cloudflare.com/tunnel/concepts/routing/) · [Access 服务令牌](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+
+```yaml
+tunnel: <UUID>
+credentials-file: /etc/cloudflared/<UUID>.json
+ingress:
+  - hostname: mcp.example.org
+    path: ^/mcp$
+    service: http://127.0.0.1:8765
+    originRequest:
+      httpHostHeader: 127.0.0.1:8765
+  - service: http_status:404
+```
+
+在助手连接或可信代理上配置 `CF-Access-Client-Id`、`CF-Access-Client-Secret` 与 Stock Insight 的角色凭据，工具发现和调用都要携带。只提供 OAuth 的客户端需要能处理该客户端 OAuth 并向源站注入相应凭据的可信 MCP 网关。用实际客户端分别检查缺少 Access 令牌时被边缘拦截、仅有 Access 令牌时源站拒绝、两层凭据齐备时 `tools/list` 返回对应角色。远端订阅、主聊天显示和手机锁屏回执分别核对。
 
 ## 备份和恢复
 

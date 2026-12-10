@@ -4,7 +4,7 @@ import unittest
 from contextlib import closing
 from unittest.mock import patch
 
-from stockinsight import db, evidence, monitor_feeds as feeds, monitor_stream as engine, universe
+from stockinsight import db, evidence, monitor_feeds as feeds, monitor_stream as engine, routing, universe
 
 
 class MonitorPipelineTests(unittest.TestCase):
@@ -20,11 +20,11 @@ class MonitorPipelineTests(unittest.TestCase):
         self.assertIn(self.source.id, engine._sources(self.conn)[0])
 
     def poll(self, day, suffix, *, status=200):
-        stamp = f"2024-01-{day:02}T13:00:00Z"
+        stamp = f"2024-01-02T13:{day:02}:00Z"
         ident = "0000000012-24-" + suffix
         raw = json.dumps({"cik": "12", "name": "Example Inc", "filings": {"recent": {
             "accessionNumber": [ident], "form": ["8-K"], "primaryDocument": ["primary.htm"],
-            "filingDate": ["2024-01-01"], "items": ["8.01"], "acceptanceDateTime": ["2024-01-01T13:00:00Z"]}}}).encode()
+            "filingDate": ["2024-01-01"], "items": ["8.01"], "acceptanceDateTime": ["2024-01-01T13:00:00Z" if suffix=="000001" else "2024-01-02T13:01:30Z"]}}}).encode()
         packet = {"status": status, "raw": raw, "items": feeds.parse(self.source, raw) if status == 200 else [],
                   "received_at": stamp, "etag": suffix}
         engine.tick(self.conn, at=stamp, fetch=lambda source, state: packet)
@@ -37,8 +37,12 @@ class MonitorPipelineTests(unittest.TestCase):
         self.poll(3, "000002")
         self.poll(4, "000002", status=304)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM event_versions").fetchone()[0], 2)
+        routing.maintain(self.conn, "2024-01-02T13:04:00Z")
+        routing.maintain(self.conn, "2024-01-02T13:05:31Z")
+        first = self.conn.execute("SELECT event_id,version FROM event_versions WHERE tier=1").fetchone()
+        engine.investigate(self.conn,*first)
         self.assertEqual(set(dict(self.conn.execute("SELECT name,count(*) FROM outbox GROUP BY name")).items()),
-                         {("alert.qualified", 1), ("research.requested", 1)})
+                         {("alert.qualified", 1), ("research.requested", 1), ("agent.requested",1)})
         event = self.conn.execute("SELECT * FROM event_versions WHERE alert_id IS NOT NULL").fetchone()
         report = engine.get_alert(self.conn, event["alert_id"])
         passage = evidence.passage(self.conn, report["passage_ids"][0])
@@ -50,14 +54,18 @@ class MonitorPipelineTests(unittest.TestCase):
 
     def test_queue_failure_rolls_back_version_checkpoint_and_evidence(self):
         self.poll(1, "000001")
-        with patch("stockinsight.assistant_events.enqueue", side_effect=ValueError("failed enqueue")):
+        record = engine.record
+        def fail_after_capture(*args,**kwargs):
+            record(*args,**kwargs)
+            raise ValueError("failed source transaction")
+        with patch.object(engine,"record",side_effect=fail_after_capture):
             self.poll(2, "000002")
         row = self.conn.execute("SELECT etag,coverage,failures FROM feed_state").fetchone()
         self.assertEqual(tuple(row), ("000001", "degraded", 1))
         for table in ("documents", "event_versions", "event_evidence"):
             self.assertEqual(self.conn.execute("SELECT count(*) FROM " + table).fetchone()[0], 1)
         self.poll(3, "000002")
-        self.assertEqual(self.conn.execute("SELECT count(*) FROM outbox").fetchone()[0], 2)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM event_versions WHERE lane IS NOT NULL").fetchone()[0], 1)
 
     def test_revision_freezes_new_passage_in_the_same_case_and_syndication_adds_one_witness(self):
         listings = universe.active_instruments(self.conn)
@@ -75,30 +83,27 @@ class MonitorPipelineTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*) FROM event_evidence").fetchone()[0], 4)
         verified = self.conn.execute("SELECT event_id,version FROM event_versions WHERE version=2").fetchone()
         frozen = engine.edition(self.conn, *verified)
-        self.assertEqual(frozen["passage_ids"], frozen["report"]["passage_ids"])
+        engine.investigate(self.conn,*verified)
+        engine.investigate(self.conn,verified[0],3)
+        facts = self.conn.execute("SELECT structured_facts FROM event_versions WHERE version=2").fetchone()[0]
+        self.assertEqual(frozen["passage_ids"], json.loads(facts)["passage_ids"])
         self.assertEqual(len(frozen["passage_ids"]), 1)
         self.assertEqual(self.conn.execute("SELECT count(distinct case_id),count(*) FROM research_jobs").fetchone()[:], (1,2))
         assigned = self.conn.execute("""SELECT p.text FROM research_jobs j JOIN job_passages a ON a.job_id=j.id
             JOIN passages p ON p.id=a.passage_id ORDER BY j.ordinal""").fetchall()
         self.assertEqual([x[0] for x in assigned], ["Official statement.", "Updated statement."])
 
-    def test_triage_runs_outside_sqlite_writer_and_uses_source_digest(self):
-        source = feeds.Source("wire", "https://example.org/rss", "news", 300)
+    def test_repeated_news_enqueues_one_frozen_context_with_original_digest(self):
+        source = feeds.Source("wire", "https://example.org/rss", "news", 60)
         raw = b"<rss><channel><title>Wire</title><item><guid>article</guid><title>A report</title></item></channel></rss>"
-        calls = []
-        def assess(material, listings):
-            self.assertFalse(self.conn.in_transaction)
-            calls.append(material.source_sha256)
-            return engine.Assessment("A new public filing is reported.", "The original filing needs corroboration.")
-        with patch("stockinsight.monitor_stream._sources", return_value=({source.id:source}, [])):
-            for day in (1,2,3):
-                stamp = f"2024-02-0{day}T13:00:00Z"
-                items = [] if day==1 else feeds.parse(source,raw)
-                packet = dict(status=200, raw=raw, received_at=stamp, items=items)
-                engine.tick(self.conn, at=stamp, fetch=lambda *_:packet, triage=assess)
-        self.assertEqual(calls, [hashlib.sha256(raw).hexdigest()])
-        report = json.loads(self.conn.execute("SELECT report FROM event_versions").fetchone()[0])
-        self.assertEqual(report["uncertainty"], "The original filing needs corroboration.")
+        with patch.object(engine,"_sources",return_value=({source.id:source},[])):
+            for minute in (0,1,2):
+                stamp = f"2024-02-01T13:0{minute}:00Z"
+                packet = dict(status=200,raw=raw,received_at=stamp,items=feeds.parse(source,raw) if minute else [])
+                engine.tick(self.conn,at=stamp,fetch=lambda *_:packet)
+        routing.maintain(self.conn,"2024-02-01T13:07:00Z")
+        items = json.loads(self.conn.execute("SELECT context FROM agent_tasks").fetchone()[0])["items"]
+        self.assertEqual([p["version_hash"] for i in items for p in i["passages"]],[hashlib.sha256(raw).hexdigest()])
 
     def test_open_news_requires_triage_and_calendar_keeps_scheduled_time(self):
         source = feeds.Source("wire", "https://example.com/rss", "news", 60)
@@ -140,6 +145,8 @@ class IssuerScopeTests(unittest.TestCase):
                             "filingDate":["2024-05-01"],"acceptanceDateTime":["2024-05-01T13:00:00Z"]}}}).encode()
                         packet = {"status":200,"raw":raw,"received_at":stamp,"items":feeds.parse(source,raw)}
                         engine.tick(conn, at=stamp, fetch=lambda *_:packet)
+                event = conn.execute("SELECT event_id,version,structured_facts FROM event_versions WHERE lane IS NOT NULL").fetchone()
+                engine.investigate(conn,event["event_id"],event["version"])
                 queued = conn.execute("SELECT id FROM research_jobs").fetchone()
                 self.assertIsNotNone(queued, (universe.active_instruments(conn), engine.coverage(conn)))
                 job = queued[0]
@@ -154,8 +161,7 @@ class IssuerScopeTests(unittest.TestCase):
                     self.assertIn("/CIK0000000012/",fetch.call_args.args[0])
                 self.assertEqual(claimed["issuer_cik"],cik)
                 self.assertEqual(bool(claimed["instrument_id"]), second_symbol=="ABC")
-                alert = conn.execute("SELECT alert_id FROM event_versions WHERE qualification='qualified'").fetchone()[0]
-                self.assertEqual(call("get_alert",alert_id=alert)["affected"],symbols)
+                self.assertEqual(json.loads(event["structured_facts"])["affected"],symbols)
                 watched = call("watchlist")
                 self.assertEqual(len(watched),len(symbols))
                 self.assertCountEqual([w["name"] for item in watched for w in item["watchlists"]],["first","second"])

@@ -3,6 +3,8 @@
 import hmac
 import http.client
 import json
+import os
+from functools import partial
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -10,7 +12,7 @@ from pathlib import Path
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import assistant_events, config, monitor_stream, portfolio, research, universe
+from . import agent_tasks, assistant_events, config, portfolio_xray, preferences, routing, monitor_stream, portfolio, research, universe
 from .db import connect, now
 
 
@@ -20,7 +22,8 @@ def _health(db):
     status["receipts"] = [{k: r[k] for k in ("event_id","surface","outcome","observed_at")} for r in status["receipts"]]
     jobs = db.execute("""SELECT id AS job_id,case_id,cutoff,state FROM research_jobs
         WHERE state='pending' OR (state='running' AND lease_until<=?) ORDER BY created_at LIMIT 100""", (now(),))
-    return {"sources": [{k: s[k] for k in ("source_id", "coverage", "last_success", "next_due")} for s in desk["sources"]],
+    return {"sources": [{k: s[k] for k in ("source_id","coverage","last_success","next_due","watermark","provider_delay","replaying")}
+                        for s in desk["sources"]], "worker":desk["worker"],
             "gaps": desk["gaps"], "pending": [dict(r) for r in jobs], **status}
 
 
@@ -59,19 +62,34 @@ def _tools():
     }
 
 
+def _agent_tools(scope):
+    prefix = "portfolio_" if scope=="portfolio" else ""
+    handler = portfolio_xray.apply if scope=="portfolio" else routing.apply
+    return {
+        prefix+"claim_task": (partial(agent_tasks.claim,scope=scope),(), "Claim the next available job. An empty object means no work."),
+        prefix+"task_context": (partial(agent_tasks.context,scope=scope),("task_id","lease"), "Read frozen evidence and result JSON schema."),
+        prefix+"submit_task": (partial(agent_tasks.submit,scope=scope,apply=handler),("task_id","lease","result"), "Submit a structured result using the lease."),
+        prefix+"fail_task": (partial(agent_tasks.fail,scope=scope),("task_id","lease"), "Release the lease for bounded retry.")
+    }
+
+
 def _schema(fields):
     kinds = {key: ({"type": "array", "items": {"type": "string"}, "maxItems": 32}
                    if key in ("passage_ids", "calculation_ids") else {"type": "string"}) for key in fields}
+    for key in ("result","changes"):
+        if key in kinds:
+            kinds[key] = {"type":"object"}
     return {"type": "object", "properties": kinds, "required": list(fields), "additionalProperties": False}
 
 
-def rpc(db, method, params, *, portfolio_access=False):
+def rpc(db, method, params, *, portfolio_access=False, role="combined"):
+    events = [n for n in assistant_events.EVENTS if role=="combined" or (n=="alert.qualified")== (role=="main")]
     if method == "initialize":
         versions = ("2025-11-25", "2025-06-18", "2025-03-26")
         requested = params.get("protocolVersion")
         return {"protocolVersion": requested if requested in versions else versions[0],
-                "capabilities": {"tools": {}, "events": {}}, "serverInfo": {"name": "Stock Insight", "version": "1.0"},
-                "instructions": "On alert.qualified, read each get_alert and post the cited report and alert ID in the subscribing main Dot. On research.requested, claim the job, read its frozen evidence and submit cited findings. If list_evidence is empty, use close_research_gap with the reason and next check."}
+                "capabilities": {"tools": {}, "events": {}}, "serverInfo": {"name": "Stock Insight", "version": "2.0"},
+                "instructions": "Main: read each alert.qualified using get_alert, including digest items, or pull list_reports with a saved cursor. Worker: on a schedule or agent.requested, call claim_task, task_context, then submit_task or fail_task. Stop on an empty claim. Do background work silently. For research.requested use claim_research and submit cited findings or close_research_gap."}
     if method == "ping":
         return {}
     if method == "events/list":
@@ -79,10 +97,29 @@ def rpc(db, method, params, *, portfolio_access=False):
                             "inputSchema": _schema(()), "payloadSchema": _schema(keys)}
                             for name, keys, description in (
                                 ("alert.qualified", ("alert_id",), "A qualified first report or revision is ready."),
-                                ("research.requested", ("case_id", "job_id", "label"), "A research job needs investigation."))]}
+                                ("research.requested", ("case_id", "job_id", "label"), "A research job needs investigation."),
+                                ("agent.requested", ("lane",), "Pull pending background assignments.")) if name in events]}
     if method in ("events/subscribe", "events/unsubscribe"):
+        if params.get("name") not in events:
+            raise ValueError("Event is unavailable to this role.")
         return assistant_events.subscription(db, params, remove=method == "events/unsubscribe")
     tools = _tools()
+    background = {"claim_research","list_evidence","read_evidence","compare_financials","capture_public",
+                  "close_research_gap","accept_research"}
+    if role=="worker":
+        tools = {k:v for k,v in tools.items() if k in background or k=="monitor_health"}
+    else:
+        tools.update(list_reports=(routing.inbox,("after",),"Pull main reports after a decimal cursor, starting at 0."),
+                     read_report_page=(routing.report,("ident","offset"),"Read additional digest or catch-up findings with next_offset."),
+                     get_focus=(preferences.profile,(),"Read focus topics, priorities and category preferences."),
+                     update_focus=(preferences.update_profile,("changes",),"Update focus profile fields, including category tier overrides."))
+    if role=="main":
+        tools = {k:v for k,v in tools.items() if k not in background}
+    else:
+        tools.update(_agent_tools("public"))
+    if portfolio_access:
+        tools.update(_agent_tools("portfolio"))
+        tools["portfolio_xray"] = (portfolio_xray.prepare,("ref",),"Read overlap and request a private dependency graph for a snapshot.")
     if method == "tools/list":
         items = [{"name": name, "description": desc, "inputSchema": _schema(keys)} for name, (_, keys, desc) in tools.items()]
         if portfolio_access:
@@ -108,6 +145,9 @@ def rpc(db, method, params, *, portfolio_access=False):
                 if key in ("calculation_ids", "passage_ids"):
                     if not isinstance(value, list) or len(value) > 32 or any(not isinstance(v, str) or len(v) > 256 for v in value):
                         raise ValueError("Invalid reference list.")
+                elif key in ("changes","result"):
+                    if not isinstance(value,dict):
+                        raise ValueError("Expected a JSON object.")
                 elif not isinstance(value, str) or len(value) > 4096:
                     raise ValueError("Invalid string argument.")
             result = operation(db, **args)
@@ -130,13 +170,15 @@ async def endpoint(req, path):
         if ordinary or len(authorization) != 1 or not authorization[0].startswith("Bearer "):
             return Response(status_code=403)
         ordinary = [authorization[0][7:]]
-    if req.headers.getlist("origin") or not _match(config.secret(directory, "mcp"), ordinary):
+    worker = os.getenv("STOCKINSIGHT_WORKER_KEY")
+    role = "worker" if _match(worker,ordinary) else "main" if worker else "combined"
+    if req.headers.getlist("origin") or not (role=="worker" or _match(config.secret(directory, "mcp"), ordinary)):
         return Response(status_code=403)
     if req.headers.get("content-type", "").split(";")[0] != "application/json":
         return Response(status_code=415)
     raw = bytearray()
     async for part in req.stream():
-        if len(raw) + len(part) > 32768:
+        if len(raw) + len(part) > 256 * 1024:
             return Response(status_code=413)
         raw.extend(part)
     ident, method = None, None
@@ -152,7 +194,7 @@ async def endpoint(req, path):
         access = _match(config.secret(directory, "portfolio"), req.headers.getlist("x-stockinsight-portfolio-key"))
         def run():
             with closing(connect(path)) as db:
-                return rpc(db, method, params, portfolio_access=access)
+                return rpc(db, method, params, portfolio_access=access,role=role)
         reply = {"result": await run_in_threadpool(run)}
     except KeyError:
         reply = {"error": {"code": -32601, "message": "Unknown method"}}

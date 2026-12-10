@@ -15,7 +15,7 @@ def serve(directory, port, reader, writer):
         notify = False
         try:
             msg = json.loads(raw)
-            if not isinstance(msg, dict) or len(raw) > 32768:
+            if not isinstance(msg, dict) or len(raw) > 256 * 1024:
                 raise ValueError("Invalid local message.")
             ident = msg.get("id")
             notify = "id" not in msg

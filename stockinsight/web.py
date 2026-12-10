@@ -14,11 +14,12 @@ from threading import Event, Thread
 from urllib.parse import parse_qsl, quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import assistant_events, assistant_mcp, backup, config, db, evidence, monitor_stream, ownership, portfolio, research, universe
+from . import api, assistant_events, assistant_mcp, backup, config, db, evidence, monitor_stream, ownership, portfolio, research, routing, universe
 
 
 def _same(left, right):
@@ -35,6 +36,7 @@ def _see(location):
 
 def application(path, port, login_code, *, csrf=None):
     path = Path(path)
+    routing.digest_times()
     csrf = csrf or _signature(login_code, "workbench-csrf-v1")
     host = f"127.0.0.1:{port}"
     origins = {"http://" + host}
@@ -69,25 +71,41 @@ def application(path, port, login_code, *, csrf=None):
 
     @app.middleware("http")
     async def private(req, next_handler):
+        def reject(message,status,headers=None):
+            if req.url.path.startswith("/api/"):
+                return JSONResponse({"detail":message},status_code=status,headers=headers)
+            return PlainTextResponse(message,status,headers=headers)
+
         requested_hosts = req.headers.getlist("host")
         if len(requested_hosts) != 1 or requested_hosts[0] not in hosts:
-            return PlainTextResponse("Unrecognized host", 403)
+            return reject("Unrecognized host", 403)
         if req.url.path == "/mcp":
             return await assistant_mcp.endpoint(req, path)
         credentials = req.headers.getlist("authorization")
         if len(credentials) != 1 or not _same(credentials[0], basic):
-            return PlainTextResponse("Sign in as research using the web credential.", 401,
+            return reject("Sign in as research using the web credential.", 401,
                 headers={"WWW-Authenticate": 'Basic realm="Stock Insight"', "Cache-Control": "no-store"})
         if req.method not in ("GET", "POST"):
-            return PlainTextResponse("Unsupported method", 405)
+            return reject("Unsupported method", 405)
         if req.method == "POST":
             submitted = req.headers.getlist("origin")
             if len(submitted) != 1 or submitted[0] not in origins:
-                return PlainTextResponse("Unrecognized browser origin", 403)
+                return reject("Unrecognized browser origin", 403)
+        if req.method=="POST" and req.url.path.startswith("/api/"):
+            if req.headers.get("content-type","").split(";")[0]!="application/json":
+                return JSONResponse({"detail":"Use application/json."},status_code=415)
+            raw = bytearray()
+            async for part in req.stream():
+                if len(raw)+len(part)>4*1024*1024:
+                    return JSONResponse({"detail":"Request too large."},status_code=413)
+                raw.extend(part)
+            # Starlette replays a buffered request body for downstream validation.
+            req._body = bytes(raw)
         response = await next_handler(req)
         response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "same-origin",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
         return response
 
     async def fields(req):
@@ -107,13 +125,15 @@ def application(path, port, login_code, *, csrf=None):
 
     @app.exception_handler(ValueError)
     async def invalid(req, exc):
+        if req.url.path.startswith("/api/"):
+            return JSONResponse({"detail":str(exc)[:800]},status_code=400)
         return PlainTextResponse(str(exc), status_code=400)
 
-    def page(req, section, **context):
-        return templates.TemplateResponse(request=req, name="workbench.html",
+    def page(req, section, *, status_code=200, **context):
+        return templates.TemplateResponse(request=req, name="workbench.html", status_code=status_code,
             context={"section": section, "csrf": csrf, "request_key": secrets.token_hex(16), **context})
 
-    def private_portfolio(req):
+    def private_portfolio(req: Request):
         key = config.secret(path.parent, "portfolio")
         token = req.cookies.get("portfolio_access", "")
         stamp, _, signature = token.partition(".")
@@ -131,8 +151,7 @@ def application(path, port, login_code, *, csrf=None):
 
     @app.get("/monitor")
     def monitor(req: Request):
-        with closing(db.connect(path)) as conn:
-            return page(req, "Monitor", board=monitor_stream.dashboard(conn))
+        return page(req, "Monitor")
 
     @app.get("/monitor/events/{event_id}/{version}")
     def event(req: Request, event_id: str, version: int):
@@ -145,8 +164,7 @@ def application(path, port, login_code, *, csrf=None):
 
     @app.get("/research")
     def cases(req: Request, instrument_id: str = ""):
-        with closing(db.connect(path)) as conn:
-            return page(req, "Research", cases=research.list_cases(conn), instruments=universe.active_instruments(conn), selected=instrument_id)
+        return page(req, "Research", selected=instrument_id)
 
     @app.post("/research")
     async def ask(req: Request):
@@ -203,7 +221,9 @@ def application(path, port, login_code, *, csrf=None):
         return _see("/watchlists")
 
     @app.get("/portfolio")
-    def portfolios(req: Request):
+    def portfolios(req: Request, unlock: bool = False):
+        if unlock:
+            return page(req, "Portfolio", locked=True)
         try:
             private_portfolio(req)
         except HTTPException:
@@ -224,11 +244,13 @@ def application(path, port, login_code, *, csrf=None):
         form = await fields(req)
         key = config.secret(path.parent, "portfolio")
         if not key or not _same(form.get("key"), key):
-            raise HTTPException(403, "Invalid portfolio credential.")
+            error = "凭据不匹配，请重新输入。" if key else "请先在服务工作区运行 python -m stockinsight key portfolio 初始化组合凭据。"
+            return page(req, "Portfolio", status_code=403, locked=True, unlock_error=error)
         stamp = str(int(time.time()) + 3600)
         res = _see("/portfolio")
-        res.set_cookie("portfolio_access", stamp + "." + _signature(key, csrf + ":" + stamp), max_age=3600,
-            httponly=True, samesite="strict", path="/portfolio", secure=req.headers["origin"].startswith("https://"))
+        for scope in ("/portfolio", "/api/v1/portfolio"):
+            res.set_cookie("portfolio_access", stamp + "." + _signature(key, csrf + ":" + stamp), max_age=3600,
+                httponly=True, samesite="strict", path=scope, secure=req.headers["origin"].startswith("https://"))
         return res
 
     @app.post("/portfolio/watchlist")
@@ -322,4 +344,6 @@ def application(path, port, login_code, *, csrf=None):
         await run_in_threadpool(backup.restore, backup_root / name, dest)
         return _see("/status?restored=" + quote(dest.name, safe=""))
 
+    app.include_router(api.routes(path,private_portfolio))
+    app.mount("/assets", StaticFiles(directory=Path(__file__).with_name("static")), name="assets")
     return app

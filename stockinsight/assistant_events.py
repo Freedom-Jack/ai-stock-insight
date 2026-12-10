@@ -6,6 +6,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import ssl
@@ -18,7 +19,7 @@ from urllib.parse import urlsplit
 from . import config
 from .db import instant, now, uid, write
 
-EVENTS = ("alert.qualified", "research.requested")
+EVENTS = ("alert.qualified", "research.requested", "agent.requested")
 MAX_ATTEMPTS = 8
 _subscription_lock = threading.Lock()
 
@@ -44,6 +45,8 @@ def _key(raw):
 def _destination(url):
     target = urlsplit(url)
     host = target.hostname or ""
+    allowed = os.getenv("STOCKINSIGHT_CALLBACK_HOSTS", "chatgpt.com,*.chatgpt.com,openai.com,*.openai.com")
+    entries = [entry.strip().lower() for entry in allowed.split(",") if entry.strip()]
     if (
         len(url) > 1800
         or target.scheme != "https"
@@ -51,11 +54,11 @@ def _destination(url):
         or target.username is not None
         or target.password is not None
         or target.fragment
-        or not (host in ("chatgpt.com", "openai.com") or host.endswith((".chatgpt.com", ".openai.com")))
+        or not any(host == entry or (entry.startswith("*.") and host.endswith(entry[1:])) for entry in entries)
         or not target.path.startswith("/")
         or any(ord(c) <= 32 for c in url)
     ):
-        raise ValueError("A private subscription requires an official HTTPS callback.")
+        raise ValueError("Callback requires an allowed public HTTPS host.")
     return target
 
 
@@ -236,7 +239,7 @@ def tick(db):
 
 
 def record_receipt(db, event_id, surface, reference, outcome="observed"):
-    if (surface not in {"scheduled_run", "main_dot", "phone_lock_screen"} or outcome not in {"observed", "not_received"}
+    if (surface not in {"scheduled_run", "main_assistant", "main_dot", "phone_lock_screen"} or outcome not in {"observed", "not_received"}
             or not isinstance(reference, str) or not 1 <= len(reference.strip()) <= 800):
         raise ValueError("Supply the observed surface, outcome and a reference.")
     with write(db):

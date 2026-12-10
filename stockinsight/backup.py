@@ -52,8 +52,7 @@ def _objects(conn, root):
 
 
 def _validate(conn):
-    if db.schema_version(conn) != len(db.migrations()):
-        raise ValueError("A compatible v1 workspace is required")
+    db.schema_version(conn)  # verifies every applied checksum, including older supported backups
     if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or conn.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("Backup failed SQLite integrity checks")
 
@@ -71,7 +70,8 @@ def verify(directory):
     files = _manifest(root)
     if expected != {"format": 1, "files": files}:
         raise ValueError("Backup manifest checksum mismatch")
-    return {"files": len(files), "schema": len(db.migrations())}
+    with closing(_read_db(root / "research.sqlite3")) as conn:
+        return {"files": len(files), "schema": db.schema_version(conn)}
 
 
 def _sync(path):
@@ -145,6 +145,9 @@ def create(source_db_path, new_destination_dir):
                     (SELECT id FROM research_jobs WHERE state='running')""")
                 snapshot.execute("""UPDATE research_jobs SET state='pending', owner=NULL, lease_until=NULL
                     WHERE state='running'""")
+                if db.schema_version(snapshot)>=2:
+                    snapshot.execute("UPDATE agent_tasks SET state='ready',lease=NULL,lease_until=NULL WHERE state='leased'")
+                    snapshot.execute("UPDATE outbox SET active=0 WHERE name='agent.requested'")
                 snapshot.execute("UPDATE feed_state SET lease=NULL,lease_until=NULL")
                 snapshot.execute("UPDATE outbox SET active=0 WHERE name='alert.qualified'")
         _copy(source.parent, staging, files)

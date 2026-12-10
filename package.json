@@ -1,0 +1,11 @@
+{
+  "name": "stock-insight-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild frontend/workbench.js frontend/workbench.css --bundle --minify --target=es2020 --outdir=stockinsight/static"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

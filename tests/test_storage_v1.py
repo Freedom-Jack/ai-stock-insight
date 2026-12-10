@@ -19,18 +19,23 @@ class StorageTests(unittest.TestCase):
         self.path = self.root / "workspace" / "research.sqlite3"
 
     def test_baseline_and_atomic_upgrade(self):
-        with closing(db.connect(self.path)) as conn:
+        with patch.object(db,"migrations",return_value=db.migrations()[:1]), closing(db.connect(self.path)) as conn:
             count = conn.execute("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
             self.assertEqual(count.fetchone()[0], 20)
             self.assertEqual(db.schema_version(conn), 1)
             self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+            conn.execute("INSERT INTO outbox(id,name,payload,created_at) VALUES('old','alert.qualified','{}',?)",(db.now(),))
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(db.schema_version(conn),2)
+            self.assertEqual(conn.execute("SELECT id FROM outbox").fetchone()[0],"old")
+            self.assertFalse(conn.execute("PRAGMA foreign_key_check").fetchall())
         invalid = "CREATE TABLE transient(id INTEGER); INSERT INTO absent VALUES(1);"
         with patch.object(db, "migrations", return_value=(*db.migrations(), invalid)):
             with self.assertRaises(sqlite3.OperationalError):
                 db.connect(self.path)
         with closing(db.connect(self.path)) as conn:
-            self.assertEqual(db.schema_version(conn), 1)
+            self.assertEqual(db.schema_version(conn), 2)
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_schema WHERE name='transient'").fetchone())
         old = self.root / "old.sqlite3"
         with closing(sqlite3.connect(old)) as conn:

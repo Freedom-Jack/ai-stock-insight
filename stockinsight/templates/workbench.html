@@ -1,9 +1,30 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{ section }} · Stock Insight</title><style>{% include 'workbench.css' %}</style></head>
-<body><header><div class="mast"><a class="brand" href="/monitor">Stock Insight</a>
-<nav aria-label="工作台">{% for label,url in [('Monitor','/monitor'),('Research','/research'),('Watchlists','/watchlists'),('Portfolio','/portfolio'),('Status','/status')] %}<a href="{{ url }}" {% if section==label %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav></div></header>
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0c1114">
+  <title>{{ section }} · Stock Insight</title>
+  <link rel="stylesheet" href="/assets/workbench.css">
+  <script type="module" src="/assets/workbench.js"></script>
+</head>
+{% set areas = [('Monitor','/monitor','radar','Monitor'),('Watchlists','/watchlists','grid','Watchlist'),('Research','/research','notebook','Research & Notes'),('Portfolio','/portfolio','network','Portfolio X-Ray')] %}
+{% set titles = {'Monitor':'事件雷达','Watchlists':'自选矩阵','Research':'研究与笔记','Portfolio':'组合透视','Status':'运行状态'} %}
+<body data-section="{{ section }}">
+<a class="skip" href="#main">跳至内容</a>
+<aside class="rail">
+  <a href="/monitor" class="brand" aria-label="Stock Insight 首页">
+    <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#9ef0c3"/><path d="M7 23l7-11 5 10 5-13 5 9" fill="none" stroke="#10281f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>Stock <b>Insight</b></span>
+  </a>
+  <nav aria-label="工作台">
+    {% for key,url,icon,label in areas %}<a href="{{ url }}" {% if section==key %}aria-current="page"{% endif %}><i data-icon="{{ icon }}"></i><span>{{ label }}</span></a>{% endfor %}
+  </nav>
+  <a class="status-nav" href="/status" {% if section=='Status' %}aria-current="page"{% endif %}><i data-icon="activity"></i><span>系统状态</span></a>
+</aside>
+<div class="workspace">
+<header class="topbar"><div class="crumb"><i data-icon="panel"></i><span>工作台</span><b>/</b><strong>{{ section }}</strong></div>
+  <div class="tools"><time id="today"></time><button id="refresh" class="icon-btn" aria-label="刷新视图" title="刷新视图"><i data-icon="refresh"></i></button></div>
+</header>
 {% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
 {% macro keyfield() %}<input type="hidden" name="request_key" value="{{ request_key }}">{% endmacro %}
 {% macro sources(board) %}<h2>来源与覆盖缺口</h2><div class="scroll"><table><thead><tr><th>来源</th><th>状态</th><th>最近成功</th><th>说明</th></tr></thead><tbody>{% for row in board.sources %}<tr><td>{{ row.source_id }}</td><td>{{ row.coverage }}</td><td>{{ row.last_success or '尚无成功检查' }}</td><td>{{ row.detail or '—' }}</td></tr>{% else %}<tr><td colspan="4">等待首次采集</td></tr>{% endfor %}</tbody></table></div>{% endmacro %}
@@ -14,17 +35,14 @@
 {% if instruments %}<label>研究标的<select name="instrument_id"><option value="">跨公司或市场问题</option>{% for r in instruments %}<option value="{{ r.id }}" {% if r.id==selected %}selected{% endif %}>{{ r.ticker }} · {{ r.listing_exchange or '待解析' }}</option>{% endfor %}</select></label>{% endif %}
 {% if not follow %}<label>信息截止时间（可选，含 UTC 偏移）<input name="cutoff" placeholder="2026-01-31T16:00:00Z"></label>{% endif %}
 <button>{{ '提交续问' if follow else '提交研究问题' }}</button></form>{% endmacro %}
-<main>
-<h1>{{ {'Monitor':'市场监控','Research':'研究','Watchlists':'自选名单','Portfolio':'组合分析','Status':'运行状态'}[section] }}</h1>
-
+<main id="main">
+<div class="page-head"><div><h1>{{ titles[section] }}</h1><p>{{ {'Monitor':'追踪市场重要变化与事件传导。','Watchlists':'按名单查看近期事件、影响方向与覆盖。','Research':'沿时间回看研究判断与随手记录。','Portfolio':'查看持仓之间的相关性与产业链依赖。','Status':'查看采集、投递与恢复状态。'}[section] }}</p></div><div id="page-actions" class="actions"></div></div>
 {% if section=='Monitor' %}
 {% if event is defined %}<a href="/monitor">← 返回事件流</a><article><p class="dim">{{ event.source_id }} · 版本 {{ event.version }}</p><h2>{{ event.title }}</h2><p>{{ event.summary }}</p><dl><dt>发生</dt><dd>{{ event.occurred_at or '未提供' }}</dd><dt>发布</dt><dd>{{ event.published_at or '未提供' }}</dd><dt>本机收到</dt><dd>{{ event.received_at }}</dd><dt>资格判定</dt><dd>{{ event.qualification or '—' }}</dd></dl>{% if event.url and event.url.startswith(('https://','http://')) %}<a href="{{ event.url }}">查看原始来源 ↗</a>{% endif %}
-{% if event.report %}<h3>告警首报</h3><p>{{ event.report.impact }}</p>{% if event.report.affected %}<p>涉及标的 {{ event.report.affected|join("、") }}</p>{% endif %}<p>{{ event.report.uncertainty }}</p><small>{{ event.report.alert_id }}</small>{% endif %}
+{% if event.report %}<h3>事件分析 · Tier {{ event.tier }}</h3><p>{{ event.report.impact }}</p>{% if event.report.affected %}<p>涉及标的 {{ event.report.affected|join("、") }}</p>{% endif %}<p>{{ event.report.uncertainty }}</p>{% if event.report.next_check %}<p>下次核查：{{ event.report.next_check }}</p>{% endif %}<small>{{ event.report.alert_id }}</small>{% endif %}
 {% for ref in event.passage_ids %}<p><a href="/research/evidence/{{ ref }}">证据 {{ ref }}</a></p>{% endfor %}</article>
 <h2>针对该事件提问</h2>{{ ask_form('/research',passages=event.passage_ids) }}
-{% else %}<h2>事件流</h2><div class="stream">{% for item in board.events %}<article><p class="dim">{{ item.source_id }} · 收到 {{ item.received_at }}{% if item.alert_id %} · 重大首报{% endif %}</p><h3><a href="/monitor/events/{{ item.event_id }}/{{ item.version }}">{{ item.title }}</a></h3><p>{{ item.summary|truncate(260) }}</p></article>{% else %}<p>尚无事件。采集进度见下方来源状态。</p>{% endfor %}</div>
-{{ sources(board) }}{{ deliveries(board) }}{% endif %}
-
+{% else %}<div id="view" aria-busy="true"><p class="loading" role="status">正在载入…</p></div>{% endif %}
 {% elif section=='Research' %}
 {% if case is defined %}<a href="/research">← 返回研究列表</a><h2>{{ case.question }}</h2><p class="dim">建案时间 {{ case.created_at }} · {{ case.id }}</p>
 {% for job in case.jobs %}<article><h3>{{ job.question }}</h3><p class="dim">{{ job.state }} · 信息截止 {{ job.cutoff }}</p>
@@ -33,17 +51,13 @@
 <details><summary>完整研究结果</summary><pre>{{ job.result|tojson(indent=2) }}</pre></details>{% else %}<p>等待研究结论。</p>{% endif %}</article>{% endfor %}{{ ask_form('/research/cases/' ~ case.id ~ '/follow-up',true) }}
 {% elif passage is defined %}<a href="/research">← 返回研究</a><h2>{{ passage.title }}</h2><blockquote>{{ passage.text }}</blockquote><dl><dt>定位</dt><dd>{{ passage.locator }}</dd><dt>发布</dt><dd>{{ passage.published_at or '未提供' }}</dd><dt>收到</dt><dd>{{ passage.received_at }}</dd><dt>原文 SHA-256</dt><dd><code>{{ passage.version_hash }}</code></dd></dl>{% if passage.source_url and passage.source_url.startswith(('http://','https://')) %}<a href="{{ passage.source_url }}">原文 ↗</a>{% endif %}
 {% elif comparison is defined %}<a href="/research">← 返回研究</a><h2>财务比较结果</h2><pre>{{ comparison|tojson(indent=2) }}</pre>
-{% else %}{{ ask_form('/research') }}<h2>案件与续问</h2>{% for row in cases %}<article><small>{{ row.created_at }}</small><h3><a href="/research/cases/{{ row.id }}">{{ row.question }}</a></h3></article>{% else %}<p>暂无研究案件。</p>{% endfor %}
+{% else %}<div id="view" aria-busy="true"><p class="loading" role="status">正在载入…</p></div>
 <details><summary>按原文指标计算财务变化</summary><form method="post" action="/research/compare">{{ token() }}<label>本期段落 ID<input name="current" required></label><label>对比期段落 ID<input name="baseline" required></label><label>信息截止时间<input name="cutoff" placeholder="使用当前时间"></label><button>比较</button></form></details>{% endif %}
-
 {% elif section=='Watchlists' %}
-{% for group in lists %}<section><h2>{{ group.name }}</h2><small>{{ group.id }}</small><div class="scroll"><table><thead><tr><th>顺序</th><th>代码</th><th>交易所</th><th>CIK</th></tr></thead><tbody>{% for member in group.members %}<tr><td>{{ loop.index }}</td><td><a href="/research?instrument_id={{ member.id|urlencode }}">{{ member.ticker or member.id }}</a></td><td>{{ member.listing_exchange or '待解析' }}</td><td>{{ member.cik or '待解析' }}</td></tr>{% else %}<tr><td colspan="4">尚无已接受成员</td></tr>{% endfor %}</tbody></table></div>
-{% if group.last_snapshot %}<p>最近快照 {{ group.last_snapshot.state }} · {{ group.last_snapshot.reason or '' }}</p>
-{% if group.last_snapshot.state=='candidate' and group.last_snapshot.complete %}<form method="post" action="/watchlists/{{ group.last_snapshot.id }}/accept">{{ token() }}<button>确认以此完整快照替换名单</button></form>{% endif %}{% endif %}</section>{% else %}<p>尚未导入自选名单。</p>{% endfor %}
-<h2>导入只读快照</h2><form method="post" action="/watchlists/import">{{ token() }}<div class="fieldrow"><label>名单 ID<input name="source" required value="personal"></label><label>名单名称<input name="name"></label></div><label>CSV 内容<textarea name="csv" required rows="4" placeholder="ticker,listing_exchange&#10;AAPL,NASDAQ"></textarea></label><label class="check"><input type="checkbox" name="complete" value="yes"> 此文件包含名单的全部成员</label><button>导入快照</button></form>
-
+<div id="view" aria-busy="true"><p class="loading" role="status">正在载入…</p></div>
+<noscript>{% for group in lists %}<h2>{{ group.name }}</h2>{% for member in group.members %}<a href="/research?instrument_id={{ member.id|urlencode }}">{{ member.ticker or member.id }}</a> {% endfor %}{% endfor %}</noscript>
 {% elif section=='Portfolio' %}
-{% if locked %}<p>使用独立组合凭据访问持仓快照和资金方案。</p><form method="post" action="/portfolio/unlock">{{ token() }}<label>组合凭据<input type="password" name="key" required autocomplete="off"></label><button>解锁组合</button></form>
+{% if locked %}<section class="vault"><span class="vault-icon" data-icon="lock"></span><h2>解锁私有组合</h2><p>输入独立组合凭据后，可载入持仓或输入权重。</p><form method="post" action="/portfolio/unlock">{{ token() }}<label>组合凭据<input type="password" name="key" required autocomplete="off"></label>{% if unlock_error %}<p class="form-error" role="alert">{{ unlock_error }}</p>{% endif %}<button class="primary">解锁组合</button></form></section>
 {% elif packet is defined %}<a href="/portfolio">← 返回组合</a><h2>{{ '假设等权组合' if packet.kind=='equal_weight_watchlist' else '冻结持仓' }}</h2>
 <p>{{ packet.position_source }} · {{ packet.currency }} · {{ packet.as_of }}</p><small>快照 ID <code>{{ snapshot_ref }}</code></small>
 {% if packet.watchlist %}<p>名单 {{ packet.watchlist }} · 接受于 {{ packet.membership_as_of }} · 名单快照 <code>{{ packet.watchlist_snapshot }}</code></p>{% endif %}
@@ -52,18 +66,23 @@
 {% if report.funding %}<p>拟买入 {{ report.funding.buy }} · {{ report.funding.amount }}{% if report.funding.sell %} · 可选卖出 {{ report.funding.sell }}{% endif %}</p>{% for gap in report.funding.unavailable %}<p>{{ gap }}</p>{% endfor %}{% endif %}
 {% if report.baseline and report.scenario.kind=='historical_worst' %}<div class="scroll"><table><thead><tr><th>方案</th><th>平均损失</th><th>增量损失</th></tr></thead><tbody><tr><td>维持原组合</td><td>{{ report.baseline.loss if report.baseline.loss is not none else '行情不全' }}</td><td>0</td></tr>{% for option in report.alternatives %}<tr><td>{{ option.name }}</td><td>{{ option.after.loss if option.after.loss is not none else '行情不全' }}</td><td>{{ option.incremental.loss if option.incremental.loss is not none else '行情不全' }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
 <details><summary>计算输入、覆盖缺口与完整结果</summary><pre>{{ report|tojson(indent=2) }}</pre></details><a href="/portfolio/reports/{{ report.report_ref }}">固定报告链接</a>
-{% else %}<h2>冻结快照</h2>{% if snapshots %}<div class="scroll"><table><thead><tr><th>估值截止</th><th>类型</th><th>仓位数</th></tr></thead><tbody>{% for row in snapshots %}<tr><td><a href="/portfolio/snapshots/{{ row.ref }}">{{ row.as_of }}</a></td><td>{{ row.kind }}</td><td>{{ row.count }}</td></tr>{% endfor %}</tbody></table></div><h2>比较资金方案</h2><form method="post" action="/portfolio/compare">{{ token() }}<label>快照、估值时间与仓位类型<select name="snapshot">{% for row in snapshots %}<option value="{{ row.ref }}">{{ row.kind }} · {{ row.as_of }} · {{ row.count }} 项 · {{ row.ref[:10] }}</option>{% endfor %}</select></label>
+{% else %}<div id="view" aria-busy="true"><p class="loading" role="status">正在载入…</p></div><template id="snapshot-options">{% for row in snapshots %}<option value="{{ row.ref }}">{{ row.as_of }} · {{ row.kind }} · {{ row.count }} 项</option>{% endfor %}</template>
+<details class="advanced"><summary>快照管理与资金方案</summary>
+<h2>冻结快照</h2>{% if snapshots %}<div class="scroll"><table><thead><tr><th>估值截止</th><th>类型</th><th>仓位数</th></tr></thead><tbody>{% for row in snapshots %}<tr><td><a href="/portfolio/snapshots/{{ row.ref }}">{{ row.as_of }}</a></td><td>{{ row.kind }}</td><td>{{ row.count }}</td></tr>{% endfor %}</tbody></table></div><h2>比较资金方案</h2><form method="post" action="/portfolio/compare">{{ token() }}<label>快照、估值时间与仓位类型<select name="snapshot">{% for row in snapshots %}<option value="{{ row.ref }}">{{ row.kind }} · {{ row.as_of }} · {{ row.count }} 项 · {{ row.ref[:10] }}</option>{% endfor %}</select></label>
 <div class="fieldrow"><label>买入代码<input name="buy" required></label><label>可选卖出代码<input name="sell"></label><label>金额（权重快照填 0 至 1）<input name="amount" required type="number" step="any" min="0"></label></div><div class="fieldrow"><label>比较基准<input name="benchmark" value="SPY" required></label><label>最差交易日个数<input type="number" name="count" min="1"></label></div><button>比较现金出资和换仓</button></form>
 {% else %}<p>尚无组合快照。可从只读 Wealthfolio 或指定自选名单生成快照，也可导入已冻结的仓位和行情。</p>{% endif %}
 {% if lists %}<details><summary>从自选名单生成假设等权组合</summary><form method="post" action="/portfolio/watchlist">{{ token() }}<label>完整名单<select name="source">{% for group in lists %}<option value="{{ group.id }}">{{ group.name }} · {{ group.members|length }} 项</option>{% endfor %}</select></label>
 <label>本地行情档案<select name="archive"><option value="">仅冻结权重，将行情标为缺口</option>{% for archive in archives %}<option>{{ archive }}</option>{% endfor %}</select></label>
 <div class="fieldrow"><label>假设本金（USD）<input type="number" min="0.01" step="any" name="capital" value="100000"></label><label>交易日数<input type="number" name="window" min="1" max="1260" value="20"></label></div><label>行情截止时间<input name="as_of" placeholder="使用当前时间，或填写带 UTC 偏移的时间"></label><button>冻结名单模型</button></form></details>{% endif %}
 <details><summary>导入冻结快照 JSON</summary><form method="post" action="/portfolio/import">{{ token() }}<label>快照内容<textarea name="packet" required rows="6"></textarea></label><button>导入到私有组合</button></form></details>
-<h2>已保存报告</h2>{% for ref in reports %}<p><a href="/portfolio/reports/{{ ref }}">{{ ref[:16] }}</a></p>{% else %}<p>暂无报告。</p>{% endfor %}{% endif %}
-
+<h2>已保存报告</h2>{% for ref in reports %}<p><a href="/portfolio/reports/{{ ref }}">{{ ref[:16] }}</a></p>{% else %}<p>暂无报告。</p>{% endfor %}</details>{% endif %}
 {% elif section=='Status' %}
 <dl><dt>调度器</dt><dd>{{ '运行中' if running else '未运行' }}</dd><dt>有效 MCP 订阅</dt><dd>{{ board.subscriptions }}</dd><dt>MCP 接入凭据</dt><dd>{{ '已配置' if mcp_ready else '未配置' }}</dd></dl>{{ sources(board) }}{{ deliveries(board) }}
 {% if board.deliveries %}<details><summary>登记实际观察到的投递结果</summary><form method="post" action="/status/receipts">{{ token() }}<label>事件<select name="event_id">{% for r in board.deliveries|unique(attribute='event_id') %}<option>{{ r.event_id }}</option>{% endfor %}</select></label><div class="fieldrow"><label>观察位置<select name="surface"><option>main_dot</option><option>phone_lock_screen</option><option>scheduled_run</option></select></label><label>结果<select name="outcome"><option value="observed">已看到</option><option value="not_received">未收到</option></select></label></div><label>观察依据<input required name="reference" maxlength="800"></label><button>保存回执</button></form></details>{% endif %}<h2>备份与恢复</h2><form method="post" action="/status/backup">{{ token() }}<button>创建备份</button></form>
 {% if restored %}<p>恢复副本目录为 <code>{{ restored }}</code>。</p>{% endif %}
 {% if snapshots %}<form method="post" action="/status/restore">{{ token() }}<label>选择已校验的备份<select name="snapshot">{% for name in snapshots %}<option>{{ name }}</option>{% endfor %}</select></label><button>恢复到新目录</button></form>{% endif %}
-{% endif %}</main></body></html>
+{% endif %}
+<noscript><p>启用 JavaScript 即可使用交互视图。</p></noscript></main></div>
+<dialog id="drawer" aria-labelledby="drawer-title"><header><button type="button" id="drawer-back" class="icon-btn" aria-label="返回上一层"><i data-icon="back"></i></button><h2 id="drawer-title"></h2><button type="button" id="drawer-close" class="icon-btn" aria-label="关闭"><i data-icon="close"></i></button></header><div id="drawer-body"></div></dialog>
+<div id="notice" role="status" aria-live="polite"></div>
+</body></html>

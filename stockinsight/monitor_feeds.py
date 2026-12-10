@@ -24,17 +24,20 @@ class Source:
     kind: str
     interval: int
     cik: str | None = None
+    symbol: str | None = None
 
 
 SOURCES = {s.id: s for s in (
-    Source("fed_monetary", "https://www.federalreserve.gov/feeds/press_monetary.xml", "macro", 600),
+    Source("fed_monetary", "https://www.federalreserve.gov/feeds/press_monetary.xml", "macro", 60),
     Source("fed_calendar", "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", "calendar", 86400),
-    Source("bls_latest", "https://www.bls.gov/feed/bls_latest.rss", "macro", 600),
-    Source("bea_release", "https://apps.bea.gov/rss/rss.xml", "macro", 600),
+    Source("bls_latest", "https://www.bls.gov/feed/bls_latest.rss", "macro", 120),
+    Source("bea_release", "https://apps.bea.gov/rss/rss.xml", "macro", 120),
     Source("bls_calendar", "https://www.bls.gov/schedule/news_release/bls.ics", "calendar", 21600),
     Source("bea_calendar", "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics", "calendar", 21600),
     Source("nasdaq_halts", "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts", "halt", 60),
-    Source("cnbc", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114", "news", 1800),
+    Source("cnbc", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114", "news", 90),
+    Source("bbc_world", "https://feeds.bbci.co.uk/news/world/rss.xml", "news", 90),
+    Source("bbc_technology", "https://feeds.bbci.co.uk/news/technology/rss.xml", "news", 90),
     Source("issuer_news", "https://nvidianews.nvidia.com/cats/press_release.xml", "issuer", 600, "0001045810"),
     Source("nvda_events", "https://investor.nvidia.com/rss/event.aspx", "issuer", 3600, "0001045810"),
     Source("anthropic_ir", "https://investor.anthropic.com/rss/PressRelease.aspx", "issuer", 600, "0002130357"),
@@ -46,7 +49,7 @@ SEC_FORMS = {"8-K", "10-Q", "10-K", "NT 10-Q", "NT 10-K", "20-F", "40-F", "6-K"}
 def source_for_issuer(cik):
     if not isinstance(cik, str) or not re.fullmatch(r"[0-9]{10}", cik):
         raise ValueError("Invalid SEC CIK.")
-    return Source("sec:" + cik, f"https://data.sec.gov/submissions/CIK{cik}.json", "filing", 600, cik)
+    return Source("sec:" + cik, f"https://data.sec.gov/submissions/CIK{cik}.json", "filing", 60, cik)
 
 
 def _url(value, fallback):
@@ -199,9 +202,24 @@ def parse(source, raw, received_at=None):
 
 
 def fetch(source, state):
+    from . import market_feeds
+    stamp = state.get("poll_at") or now()
+    if source.symbol and source == market_feeds.company(source.symbol):
+        return market_feeds.company_news(source,state,stamp)
+    if source in (market_feeds.ALPACA,market_feeds.FINNHUB,market_feeds.MERGERS):
+        return market_feeds.news(source,state,stamp)
     expected = source_for_issuer(source.cik) if source.kind == "filing" else SOURCES.get(source.id)
     if source != expected:
         raise ValueError("Unregistered public feed.")
+    halt_resume = None
+    if source.kind=="halt" and state.get("last_success"):
+        last = state.get("watermark") or state["last_success"]
+        zone = market_feeds.ET
+        if datetime.fromisoformat(last).astimezone(zone).date()<datetime.fromisoformat(stamp).astimezone(zone).date():
+            cursor = json.loads(state.get("cursor") or "{}")
+            if cursor.get("historical_next"):
+                return market_feeds.halt_history(source,state,stamp)
+            halt_resume = {"watermark":last,"cursor":{"historical_next":True},"window_verified":True}
     headers = {"User-Agent": "StockInsight/1.0"}
     if source.kind == "filing":
         contact = os.getenv("STOCKINSIGHT_SEC_CONTACT", "").strip()
@@ -225,7 +243,7 @@ def fetch(source, state):
         if response.status == 304 and not any(name.startswith("If-") for name in headers):
             raise ValueError("Unexpected unconditional 304.")
         received = now()
-        return dict(status=response.status, raw=raw, received_at=received,
+        return dict(**(halt_resume or {}),status=response.status, raw=raw, received_at=received,
                     items=parse(source, raw, received) if response.status == 200 else [],
                     etag=response.getheader("ETag") or (state.get("etag") if response.status == 304 else None),
                     last_modified=response.getheader("Last-Modified") or (state.get("last_modified") if response.status == 304 else None))
