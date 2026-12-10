@@ -42,6 +42,15 @@ def validate(packet, *, check_exchange_calendar=True):
     if archive := packet.get("acquisition", {}).get("market_archive"):
         if instant(archive.get("retrieved_at")) > cutoff:
             raise ValueError("The price archive was received after the valuation cutoff.")
+    acquisition = packet.get("acquisition", {})
+    if acquisition.get("provider") == "wealthfolio":
+        started = instant(acquisition.get("started_at"))
+        receipts = acquisition.get("receipts")
+        if (not isinstance(receipts, list) or not receipts or
+                any(not isinstance(r, dict) or not started <= instant(r.get("received_at")) <= cutoff
+                    or not all(isinstance(r.get(k), str) and REFERENCE.fullmatch(r[k])
+                               for k in ("request_hash", "version_hash")) for r in receipts)):
+            raise ValueError("Invalid private upstream receipt or snapshot cutoff.")
     positions = amounts(packet["positions"])
     if not positions or min(positions.values()) < 0 or math.fsum(positions.values()) <= 0:
         raise ValueError("Supply positive capital and long-only holdings.")

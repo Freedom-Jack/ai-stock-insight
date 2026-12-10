@@ -23,7 +23,7 @@ import {
 
 let selected = new URLSearchParams(location.search).get('instrument_id') || '';
 const key = () => crypto.randomUUID();
-const levels = { exploratory: '探索性判断', candidate: '候选结论', legacy_ungraded: '历史记录 · 未分级' };
+const levels = { exploratory: '探索性判断', candidate: '候选结论', scenario_only: '仅限假设情景', legacy_ungraded: '历史记录 · 未分级' };
 const safeguards = { frozen_passage:'冻结原文', primary_disclosure:'一级披露', timestamped_event:'事件公开时刻',
   actionable_prices:'可成交价格', benchmark_returns:'同期基准收益', historical_universe:'当时可选股票池',
   delisted_returns:'退市收益', as_reported_financials:'当时已披露的财务版本', costs:'交易成本',
@@ -85,7 +85,7 @@ function openJob(row) {
           ),
         ),
       ),
-      h('a.btn', { href: '/research/cases/' + encodeURIComponent(c.id) }, '查看案件与续问 →'),
+      h('a.btn', { href: '/research/cases/' + encodeURIComponent(c.id) + '#'+encodeURIComponent(job.id) }, '查看跨期记录与复查条件 →'),
     );
   });
 }
@@ -106,7 +106,7 @@ function ask(instruments, selectedId, reload) {
     listing.value = selectedId;
     const claim = h('select', Object.entries({
       '': '由研究助手判定', fact_check: '事实核查', operating_mechanism: '经营机制',
-      event_study: '事件研究', stock_selection: '选股因子', market_timing: '择时',
+      event_study: '事件研究', stock_selection: '选股因子', market_timing: '择时', stress_scenario: '假设组合压力情景',
     }).map(([value, title]) => h('option', { value }, title)));
     const cutoff = h('input', { placeholder: '可选，含时区偏移' }),
       requestKey = key();

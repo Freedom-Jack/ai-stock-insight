@@ -1,65 +1,22 @@
 """Bounded, read-only adapters for named public feeds and watched SEC issuers."""
 
-import calendar
 import http.client
 import json
 import os
 import re
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from . import bls_calendar
 from .db import instant, now
+from .monitor_catalog import FR_AGENCIES, SOURCES, Source, source_for_issuer
 
 
-@dataclass(frozen=True)
-class Source:
-    id: str
-    url: str
-    kind: str
-    interval: int
-    cik: str | None = None
-    symbol: str | None = None
-    general: bool = False
-
-
-FR_AGENCIES = ("industry-and-security-bureau", "trade-representative-office-of-united-states")
-FR_URL = "https://www.federalregister.gov/api/v1/documents.json?" + urlencode(
-    {"conditions[agencies][]": FR_AGENCIES, "order":"newest", "per_page":100}, doseq=True)
-
-
-SOURCES = {s.id: s for s in (
-    Source("fed_monetary", "https://www.federalreserve.gov/feeds/press_monetary.xml", "macro", 60),
-    Source("fed_calendar", "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", "calendar", 86400),
-    Source("bls_latest", "https://www.bls.gov/feed/bls_latest.rss", "macro", 120),
-    Source("bea_release", "https://apps.bea.gov/rss/rss.xml", "macro", 120),
-    Source("bls_calendar", "https://www.bls.gov/schedule/news_release/bls.ics", "calendar", 21600),
-    Source("bea_calendar", "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics", "calendar", 21600),
-    Source("nasdaq_halts", "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts", "halt", 60),
-    Source("cnbc", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114", "news", 90,general=True),
-    Source("bbc_world", "https://feeds.bbci.co.uk/news/world/rss.xml", "news", 90,general=True),
-    Source("bbc_technology", "https://feeds.bbci.co.uk/news/technology/rss.xml", "news", 90,general=True),
-    Source("federal_register", FR_URL, "regulation", 600),
-    *(Source("edgar_" + name, "https://www.sec.gov/cgi-bin/browse-edgar?" + urlencode(
-        dict(action="getcurrent",type=form,owner="only" if form=="4" else "include",count=100,output="atom")), "edgar", 60)
-      for name,form in (("8k","8-K"), ("form4","4"), ("13d","SCHEDULE 13D"))),
-    Source("issuer_news", "https://nvidianews.nvidia.com/cats/press_release.xml", "issuer", 600, "0001045810"),
-    Source("nvda_events", "https://investor.nvidia.com/rss/event.aspx", "issuer", 3600, "0001045810"),
-    Source("anthropic_ir", "https://investor.anthropic.com/rss/PressRelease.aspx", "issuer", 600, "0002130357"),
-    Source("amd_ir_news", "https://ir.amd.com/news-events/press-releases/rss", "issuer", 600, "0000002488"),
-)}
 SEC_FORMS = {"8-K", "10-Q", "10-K", "NT 10-Q", "NT 10-K", "20-F", "40-F", "6-K"}
-
-
-def source_for_issuer(cik):
-    if not isinstance(cik, str) or not re.fullmatch(r"[0-9]{10}", cik):
-        raise ValueError("Invalid SEC CIK.")
-    return Source("sec:" + cik, f"https://data.sec.gov/submissions/CIK{cik}.json", "filing", 60, cik)
 
 
 def _url(value, fallback):
@@ -84,6 +41,7 @@ class _Text(HTMLParser):
 def _text(value):
     parser = _Text()
     parser.feed(value)
+    parser.close()
     return " ".join(" ".join(parser.parts).split())
 
 
@@ -124,18 +82,47 @@ def _rss(source, raw):
         if not title or not identity:
             raise ValueError("Incomplete RSS item.")
         published = node.findtext("pubDate") or node.findtext("{*}date")
+        publication_date = None
         if published:
-            try:
-                published = instant(published.strip())
-            except ValueError:
-                published = instant(parsedate_to_datetime(published.strip()).isoformat())
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", published.strip()):
+                publication_date = date.fromisoformat(published.strip()).isoformat()
+                published = None
+            elif source.timezone:
+                local = datetime.fromisoformat(published.strip())
+                if local.tzinfo is None:
+                    local = local.replace(tzinfo=ZoneInfo(source.timezone))
+                published = instant(local.isoformat())
+            else:
+                try:
+                    published = instant(published.strip())
+                except ValueError:
+                    published = instant(parsedate_to_datetime(published.strip()).isoformat())
         item = dict(external_id=identity, title=title, text=summary or title, url=link, published_at=published)
+        if publication_date:
+            item["publication_date"] = publication_date
         categories = [el.text.strip() for el in node.findall("category") if el.text and el.text.strip()]
         if categories:
             item["categories"] = categories
         if source.kind == "halt":
             item.update(_halt(node))
         yield item
+
+
+def _hkma(source, raw):
+    body = json.loads(raw)
+    if body["header"]["success"] is not True:
+        raise ValueError("HKMA did not return a successful release page.")
+    result = body["result"]
+    rows = result["records"]
+    if not isinstance(rows, list) or result["datasize"] != len(rows):
+        raise ValueError("Incomplete HKMA release page.")
+    for row in rows:
+        link = _url(row["link"], None)
+        title = row["title"].strip()
+        if not link or not title:
+            raise ValueError("Incomplete HKMA release.")
+        yield dict(external_id=link, title=title, text=title, url=link,
+                   publication_date=date.fromisoformat(row["date"]).isoformat())
 
 
 def _edgar_page(raw):
@@ -219,53 +206,28 @@ def _filings(source, raw):
                    cik=source.cik, published_at=published, occurred_at=row["filingDate"], form=form)
 
 
-def _fed_calendar(raw, received_at):
-    text = raw.decode("utf-8")
-    sections = re.split(r"\b(20\d{2}) FOMC Meetings\s*</a>", text, flags=re.I)
-    months = {m.casefold(): i for names in (calendar.month_name, calendar.month_abbr)
-              for i, m in enumerate(names) if i}
-    year_now = int(received_at[:4])
-    output = []
-    for year_text, section in zip(sections[1::2], sections[2::2]):
-        year = int(year_text)
-        if year not in (year_now, year_now + 1):
-            continue
-        dates = re.findall(r'class="[^"]*\bfomc-meeting__month\b[^"]*"[^>]*>(.*?)</div>\s*'
-                           r'<div class="[^"]*\bfomc-meeting__date\b[^"]*"[^>]*>(.*?)</div>', section, re.I | re.S)
-        periods = []
-        for month, day in dates:
-            month, day = _text(month), _text(day).strip("* ")
-            if "unscheduled" in (month + day).lower() or "conference call" in day.lower():
-                continue
-            names = [m.strip().lower() for m in re.split(r"[/–-]", month)]
-            span = re.fullmatch(r"(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?", day)
-            if not span or len(names) > 2:
-                raise ValueError("Unrecognized FOMC meeting dates.")
-            start = date(year, months[names[0]], int(span[1]))
-            end = date(year, months[names[-1]], int(span[2] or span[1]))
-            if not 0 <= (end - start).days <= 3:
-                raise ValueError("Invalid regular FOMC meeting span.")
-            periods.append((start, end, month + " " + day))
-        if len(periods) != 8 or periods != sorted(periods):
-            raise ValueError("Incomplete regular FOMC calendar.")
-        for number, (start, end, quoted) in enumerate(periods, 1):
-            output.append(dict(external_id=f"fomc:{year}:{number}", title="FOMC meeting schedule",
-                               text=quoted, occurred_at=start.isoformat(), end=end.isoformat(), status="scheduled"))
-    if not output:
-        raise ValueError("Official calendar has no current FOMC meeting schedule.")
-    return output
-
-
 def parse(source, raw, received_at=None):
-    parser = {"calendar": _calendar, "filing": _filings, "regulation":_register}.get(source.kind, _rss)
+    parsers = {"calendar": _calendar, "filing": _filings, "regulation": _register, "hkma": _hkma, "rss": _rss}
     try:
-        if source.id == "fed_calendar":
-            return _fed_calendar(raw, received_at or now())
         if source.kind == "edgar":
             return _edgar_page(raw)[0]
+        parser = parsers[source.format] if source.format else parsers.get(source.kind, _rss)
         return list(parser(source, raw))
     except (KeyError, TypeError, AttributeError, OverflowError, IndexError, ElementTree.ParseError) as exc:
         raise ValueError("Unrecognized public source data.") from exc
+
+
+def _rolling_window(source, items, previous):
+    """A retained publication older than the checkpoint anchors this snapshot's lookback."""
+    if not items or not previous:
+        return {}
+    local_day = datetime.fromisoformat(previous).astimezone(ZoneInfo(source.timezone or "UTC")).date().isoformat()
+    for item in items:
+        published, day = item.get("published_at"), item.get("publication_date")
+        # Equal instants/dates may straddle the end of a publisher's finite page.
+        if (published and published < previous) or (day and day < local_day):
+            return {"window_verified": True}
+    return {"gap": "The retained release page does not establish coverage back to the previous poll."}
 
 
 def fetch(source, state):
@@ -304,8 +266,8 @@ def fetch(source, state):
         response = con.getresponse()
         if response.status not in (200, 304):
             raise ValueError(f"Public feed HTTP {response.status}.")
-        raw = response.read(4_000_001)
-        if len(raw) > 4_000_000:
+        raw = response.read(source.byte_limit + 1)
+        if len(raw) > source.byte_limit:
             raise ValueError("Public feed exceeded size limit.")
         if response.status == 304 and not any(name.startswith("If-") for name in headers):
             raise ValueError("Unexpected unconditional 304.")
@@ -318,6 +280,8 @@ def fetch(source, state):
                 extra["gap"] = "EDGAR latest page does not reach the previous poll."
         else:
             items = parse(source,raw,received) if response.status==200 else []
+            if source.rolling_feed and response.status == 200:
+                extra.update(_rolling_window(source, items, state.get("watermark") or state.get("last_success")))
         return dict(**extra,status=response.status, raw=raw, received_at=received,items=items,
                     etag=response.getheader("ETag") or (state.get("etag") if response.status == 304 else None),
                     last_modified=response.getheader("Last-Modified") or (state.get("last_modified") if response.status == 304 else None))

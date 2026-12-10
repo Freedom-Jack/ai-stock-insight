@@ -59,6 +59,22 @@ def _store_body(conn, digest, raw):
         staging.unlink(missing_ok=True)
 
 
+class SourceBody:
+    """Share one immutable publisher response across the editions in a poll."""
+
+    def __init__(self, raw):
+        if not isinstance(raw, bytes) or not 0 < len(raw) <= 25_000_000:
+            raise ValueError("Invalid source size.")
+        self.raw = raw
+        self.digest = hashlib.sha256(raw).hexdigest()
+        self._stored_in = None
+
+    def retain(self, conn):
+        if self._stored_in is not conn:
+            _store_body(conn, self.digest, self.raw)
+            self._stored_in = conn
+
+
 def capture(
     conn,
     *,
@@ -74,8 +90,9 @@ def capture(
     retention="excerpt",
 ):
     """Register a checked source edition. The caller may include this in its event transaction."""
-    if not isinstance(raw, bytes) or not 0 < len(raw) <= 25_000_000 or retention not in ("excerpt", "full"):
-        raise ValueError("Invalid source size or retention.")
+    if retention not in ("excerpt", "full"):
+        raise ValueError("Invalid retention.")
+    body = raw if isinstance(raw, SourceBody) else SourceBody(raw)
     parsed = urlsplit(_bounded(source_url, "source URL", 4096))
     if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("A public source URL is required.")
@@ -104,10 +121,10 @@ def capture(
                 json.dumps(financial, sort_keys=True, allow_nan=False) if financial is not None else None,
             )
         )
-    digest = hashlib.sha256(raw).hexdigest()
+    digest = body.digest
     projection = [(r[0], r[1], item.get("available_at"), r[3]) for r, item in zip(rows, passages)]
     if retention == "full":
-        _store_body(conn, digest, raw)
+        body.retain(conn)
     with nullcontext() if conn.in_transaction else write(conn):
         if issuer_cik is not None and not re.fullmatch(r"[0-9]{10}", issuer_cik):
             raise ValueError("Invalid document issuer CIK.")
@@ -439,71 +456,3 @@ def compare_current(current, baseline, kind):
         "input_ids": [current["id"], baseline["id"]],
         "version_ids": [current["document_id"], baseline["document_id"]],
     }
-
-
-SEC_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
-
-
-def _sec_rows(raw, received, cik, *, tag=SEC_TAG):
-    body = json.loads(raw, parse_float=Decimal)
-    if (
-        not isinstance(body, dict)
-        or str(body.get("cik")).zfill(10) != cik
-        or body.get("taxonomy") != "us-gaap"
-        or tag not in (SEC_TAG, "OperatingIncomeLoss")
-        or body.get("tag") != tag
-    ):
-        raise ValueError("Unexpected EDGAR entity, taxonomy or concept.")
-    units = body.get("units")
-    if not isinstance(units, dict) or not isinstance(units.get("USD"), list):
-        raise ValueError("Missing USD facts.")
-    latest = {}
-    histories = {}
-    for index, row in enumerate(units["USD"]):
-        if not isinstance(row, dict):
-            raise ValueError("Invalid XBRL fact shape.")
-        if row.get("form") not in ("10-Q", "10-K", "10-Q/A", "10-K/A"):
-            continue
-        start, end, filed = (date.fromisoformat(row[k]) for k in ("start", "end", "filed"))
-        if not 80 <= (end - start).days + 1 <= 100:
-            continue
-        if not re.fullmatch(
-            r"[0-9]{10}-[0-9]{2}-[0-9]{6}", row.get("accn", "")
-        ) or not end <= filed <= date.fromisoformat(received[:10]):
-            raise ValueError("Invalid accession or filing chronology.")
-        value = row["val"]
-        if not isinstance(value, (int, Decimal)) or isinstance(value, bool):
-            raise ValueError("Invalid XBRL numeric value.")
-        number = str(_number(str(value)))
-        fact = revenue("CIK" + cik, f"{start} to {end}", str(start), str(end), number, unit="USD")
-        fact.update(
-            {
-                "filed": str(filed),
-                "filed_precision": "day",
-                "accession": row["accn"],
-                "tag": tag,
-                "scope": "consolidated",
-                "metric": "operating_income" if tag == "OperatingIncomeLoss" else "revenue",
-            }
-        )
-        item = (filed, row["accn"], index, fact)
-        key = (start, end)
-        histories.setdefault(key, []).append((filed, row["accn"], Decimal(number)))
-        if key not in latest or item[:2] > latest[key][:2]:
-            latest[key] = item
-        elif item[:2] == latest[key][:2] and number != latest[key][3]["value"]:
-            raise ValueError("Conflicting values for the same filing period.")
-    rows = []
-    for key in sorted(latest, reverse=True)[:12]:
-        _, _, index, fact = latest[key]
-        amount = Decimal(fact["value"])
-        first, accession = fact["filed"], fact["accession"]
-        for filed, matching_accession, value in sorted(histories[key], reverse=True):
-            if value != amount:
-                break
-            first, accession = filed.isoformat(), matching_accession
-        fact["first_matching_filed"] = first
-        fact["first_matching_accession"] = accession
-        # The cited cell is retrievable from the exact stored JSON bytes.
-        rows.append((f"/units/USD/{index}/val", fact["value"], received, fact))
-    return rows

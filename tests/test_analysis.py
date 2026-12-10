@@ -184,7 +184,7 @@ class AnalysisPipelineTests(unittest.TestCase):
                 self.assertEqual(read.call_args.args[1],{"symbol":"ABC","from":"2025-01-10","to":"2025-01-11"})
                 self.assertEqual(page["items"][0]["symbols"],["ABC"])
                 self.assertTrue(page["cursor"])
-            listing = {"ticker":"ABC","currency":"USD","resolution_status":"resolved"}
+            listing = {"ticker":"ABC","currency":"USD","listing_exchange":"NASDAQ","resolution_status":"resolved"}
             trades = json.dumps({"trades":{"ABC":{"p":101.25,"t":self.stamp}}}).encode()
             with patch("stockinsight.universe.active_instruments",return_value=[listing]),patch.object(market_feeds,"request",return_value=trades) as read:
                 market_feeds.save_trades(self.conn,market_feeds.latest_trades(self.conn))

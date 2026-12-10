@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import unittest
 from contextlib import closing
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from stockinsight import db, evidence, monitor_feeds as feeds, monitor_stream as
 
 class MonitorPipelineTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, STOCKINSIGHT_SEC_CONTACT="test@example.org"))
         self.conn = self.enterContext(closing(db.connect(":memory:")))
         self.source = feeds.source_for_issuer("0000000012")
         self.enterContext(patch.dict(feeds.SOURCES, {}, clear=True))
@@ -149,12 +151,13 @@ class IssuerScopeTests(unittest.TestCase):
                              "0000000001")
 
     def test_two_named_snapshots_resolve_to_one_issuer_research_scope(self):
+        self.enterContext(patch.dict(os.environ, STOCKINSIGHT_SEC_CONTACT="test@example.org"))
         import tempfile
         from pathlib import Path
         from stockinsight import assistant_mcp as mcp, watch_sources
         cik = "0000000012"
         worker = "isolated-issuer-worker-key"
-        facts = json.dumps({"cik":12,"taxonomy":"us-gaap","tag":evidence.SEC_TAG,"units":{"USD":[{
+        facts = json.dumps({"cik":12,"taxonomy":"us-gaap","tag":"RevenueFromContractWithCustomerExcludingAssessedTax","units":{"USD":[{
             "form":"10-Q","start":"2024-01-01","end":"2024-03-31","filed":"2024-04-20",
             "accn":"0000000012-24-000001","val":100}]}}).encode()
         for second_symbol in ("ABC", "ABC.B"):

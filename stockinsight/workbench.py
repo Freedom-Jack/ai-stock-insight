@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 import json
 
-from . import db, monitor_feeds
+from . import db
 
 
 # Reports are appended when analysis finishes. A late worker may analyze an
@@ -81,15 +81,6 @@ def watch_signals(conn):
         fallback = item["direction"] if len(item["affected"]) == 1 else "unknown"
         result[symbol] = dict(count=count, latest=item, direction=item["symbol_directions"].get(symbol,fallback))
     return result
-
-
-def issuer_sources(member):
-    cik = member.get("cik")
-    ids = ["finnhub_company:" + member["ticker"]] if member.get("ticker") else []
-    if cik:
-        ids.append("sec:" + cik)
-        ids.extend(s.id for s in monitor_feeds.SOURCES.values() if s.cik == cik)
-    return ids
 
 
 def timeline(conn, instrument_id="", q=""):

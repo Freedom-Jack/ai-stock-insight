@@ -37,7 +37,7 @@ export function openReport(id, summary = {}) {
     const category = item.category || summary.category;
     const sources = item.sources?.length
       ? item.sources
-      : [
+      : item.kind === 'research_review' ? [] : [
           {
             source: item.source,
             url: item.source_url,
@@ -83,13 +83,15 @@ export function openReport(id, summary = {}) {
       h('small', '分析时间 ' + date(item.created_at || item.observed_at)),
       Object.keys(item.symbol_directions || {}).length > 0 &&
         line(Object.entries(item.symbol_directions).map(([s, d]) => line(tag(s), direction(d)))),
-      facts('传导路径', item.transmission || item.impact),
+      facts('上次判断', item.prior_judgment),
+      facts(item.kind === 'research_review' ? '本期复查' : '传导路径', item.transmission || item.impact),
       facts('利多因素', item.bullish, 'bullish'),
       facts('利空因素', item.bearish, 'bearish'),
       facts('不确定性', item.uncertainty),
       facts('待验证', item.next_check),
       facts('披露事实', item.detail),
-      h('h3', '原文与时间'),
+      item.kind === 'research_review' && h('a.btn', {href:'/research/cases/'+encodeURIComponent(item.case_id)+'#'+encodeURIComponent(item.job_id)}, '查看原案与校准'),
+      sources.length > 0 && h('h3', '原文与时间'),
       sources.map((s) =>
         h(
           'details',

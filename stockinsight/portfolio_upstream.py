@@ -1,69 +1,11 @@
-"""Selected read operations from an explicitly configured upstream portfolio MCP."""
+"""Private snapshot projection for the explicitly configured Wealthfolio ledger."""
 
-import json
 import math
 import os
 import time
-from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
 
-from .portfolio_market import SYMBOL, sessions, utc_stamp
-
-
-READS = {"get_holdings", "get_cash_balances", "get_asset", "get_quote_history", "get_exchange_rates"}
-
-
-@asynccontextmanager
-async def upstream():
-    try:
-        import httpx
-        from mcp import ClientSession
-        from mcp.client.streamable_http import streamable_http_client
-    except ImportError as exc:
-        raise ValueError("Install the locked fiscal extra for upstream MCP connections.") from exc
-    url = os.getenv("WEALTHFOLIO_MCP_URL", "")
-    parsed = urlsplit(url)
-    if not parsed.hostname or (parsed.scheme != "https" and not (
-            parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1"))):
-        raise ValueError("Configure WEALTHFOLIO_MCP_URL for this read-only route.")
-    token = os.getenv("WEALTHFOLIO_TOKEN")
-    headers = {"Authorization": "Bearer " + token} if token else {}
-    try:
-        async with httpx.AsyncClient(headers=headers, timeout=35, follow_redirects=False) as http:
-            async with streamable_http_client(url, http_client=http) as (read, write, _):
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    names, cursor = set(), None
-                    while True:
-                        page = await session.list_tools(cursor=cursor)
-                        names.update(t.name for t in page.tools)
-                        cursor = page.nextCursor
-                        if not cursor:
-                            break
-
-                    async def call(name, args):
-                        if name not in READS or name not in names:
-                            raise ValueError(f"The configured Wealthfolio server does not offer the required read {name}.")
-                        result = await session.call_tool(name, args)
-                        if result.isError:
-                            raise ValueError(f"The upstream read {name} failed.")
-                        if result.structuredContent is not None:
-                            return result.structuredContent
-                        for item in result.content:
-                            if item.type == "text":
-                                try:
-                                    return json.loads(item.text)
-                                except ValueError:
-                                    continue
-                        raise ValueError(f"The upstream read {name} did not return structured data.")
-                    yield call
-    except ExceptionGroup as exc:
-        def detail(error):
-            if isinstance(error, ValueError):
-                return str(error)
-            if isinstance(error, BaseExceptionGroup):
-                return next((message for e in error.exceptions if (message := detail(e))), None)
-        raise ValueError(detail(exc) or f"Could not complete the configured Wealthfolio MCP read.") from None
+from . import downstream_mcp
+from .portfolio_market import SYMBOL, digest, sessions, utc_stamp
 
 
 async def wallet_packet(read, *, days, as_of, quote_source, basis, candidates, account_id=None):
@@ -71,11 +13,16 @@ async def wallet_packet(read, *, days, as_of, quote_source, basis, candidates, a
         raise ValueError("Select one stored quote source and its verified adjustment basis.")
     scope = {"accountId": account_id} if account_id else {}
     count = 0
+    receipts = []
     started = time.monotonic()
     async def get(name, args):
         nonlocal count
         count += 1
-        return await read(name, args)
+        result = await read(name, args)
+        if not isinstance(result, dict):
+            raise ValueError(f"Wealthfolio returned an invalid object for {name}.")
+        receipts.append(dict(tool=name, request_hash=digest(args), version_hash=digest(result), received_at=utc_stamp()))
+        return result
     holdings = await get("get_holdings", {**scope, "viewMode": "table"})
     cash = await get("get_cash_balances", scope)
     base = holdings["currency"]
@@ -169,15 +116,20 @@ async def wallet_packet(read, *, days, as_of, quote_source, basis, candidates, a
                 prices[d] = float(q["close"]) * rates[d]
         series[s] = prices
         sources[s].update(quote_currency=cur, source=quote_source)
-    return {"version": 1, "kind": "ledger_holdings", "as_of": as_of, "currency": base, "calendar": days,
+    return {"version": 1, "kind": "ledger_holdings", "as_of": utc_stamp(), "currency": base, "calendar": days,
             "calendar_name": "XNYS", "positions": positions, "series": series, "sources": sources,
             "return_basis": f"{quote_source} {basis}; base-currency conversion uses Wealthfolio valuation FX for each requested date",
             "position_source": "Current read-only Wealthfolio holdings and cash balances; valuation marks as supplied by the ledger",
-            "acquisition": {"requests": count, "elapsed_seconds": round(time.monotonic() - started, 3)}}
+            "acquisition": {"provider": "wealthfolio", "started_at": as_of, "receipts": receipts,
+                            "requests": count, "elapsed_seconds": round(time.monotonic() - started, 3)}}
 
 
 async def freeze_wallet(window, quote_source, basis, candidates, account_id):
     as_of = utc_stamp()
-    async with upstream() as read:
-        return await wallet_packet(read, days=sessions(as_of, window), as_of=as_of, quote_source=quote_source,
-                                   basis=basis, candidates=candidates, account_id=account_id)
+    async with downstream_mcp.connect("portfolio", "wealthfolio", os.getenv("WEALTHFOLIO_MCP_URL", ""),
+                                      os.getenv("WEALTHFOLIO_TOKEN")) as read:
+        try:
+            return await wallet_packet(read, days=sessions(as_of, window), as_of=as_of, quote_source=quote_source,
+                                       basis=basis, candidates=candidates, account_id=account_id)
+        except (KeyError, TypeError, OverflowError) as exc:
+            raise ValueError("Incomplete or invalid fields in the configured Wealthfolio response.") from exc

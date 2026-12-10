@@ -12,11 +12,22 @@ from functools import partial
 from http.client import HTTPSConnection
 from urllib.parse import urlencode, urlsplit
 
-from . import universe
+from . import market_feeds, monitor_catalog, universe
 from .db import now
 
 NASDAQ_URL = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt"
 SEC_URL = "https://www.sec.gov/files/company_tickers_exchange.json"
+
+
+class SourceHTTPError(ValueError):
+    def __init__(self, status, retry_after=None):
+        super().__init__(f"Source HTTP {status}")
+        self.status = status
+        self.retry_after = retry_after
+
+
+class MissingSECContact(ValueError):
+    pass
 
 
 def get_bytes(url, *, local=False, limit=3_000_000):
@@ -24,6 +35,7 @@ def get_bytes(url, *, local=False, limit=3_000_000):
     if target.scheme != "https" or target.hostname not in {
         "www.sec.gov",
         "data.sec.gov",
+        "api.crossref.org",
         "www.nasdaqtrader.com",
         "localhost",
     }:
@@ -31,7 +43,7 @@ def get_bytes(url, *, local=False, limit=3_000_000):
     is_sec = target.hostname in ("www.sec.gov", "data.sec.gov")
     contact = os.getenv("STOCKINSIGHT_SEC_CONTACT", "")
     if is_sec and not re.fullmatch(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}", contact):
-        raise ValueError("Configure STOCKINSIGHT_SEC_CONTACT for EDGAR.")
+        raise MissingSECContact("Configure STOCKINSIGHT_SEC_CONTACT for EDGAR.")
     headers = {"User-Agent": "StockInsight/1.0" + (" " + contact if is_sec else "")}
     context = ssl.create_default_context(cafile=os.getenv("STOCKINSIGHT_IBKR_CA_FILE") if local else None)
     conn = HTTPSConnection(target.hostname, target.port or 443, timeout=8, context=context)
@@ -39,7 +51,7 @@ def get_bytes(url, *, local=False, limit=3_000_000):
         conn.request("GET", target.path + ("?" + target.query if target.query else ""), headers=headers)
         reply = conn.getresponse()
         if reply.status != 200:
-            raise ValueError(f"Source HTTP {reply.status}")
+            raise SourceHTTPError(reply.status, reply.getheader("Retry-After"))
         raw = reply.read(limit + 1)
         if len(raw) > limit:
             raise ValueError("Source exceeds the configured size limit.")
@@ -248,7 +260,11 @@ def _apply_file(db, raw, source):
     return outcome
 
 
-def sources():
+def sources(listings=None):
+    need_directory = listings is None or any(
+        row.get("currency") in (None, "USD") and
+        (not row.get("listing_exchange") or monitor_catalog.VENUE_REGION.get(row["listing_exchange"]) == "US")
+        for row in listings)
     result = [
         (
             "nasdaq-listings",
@@ -256,8 +272,10 @@ def sources():
             partial(_fetch_directory, kind="nasdaq"),
             partial(_apply_directory, kind="nasdaq"),
         )
-    ]
-    if os.getenv("STOCKINSIGHT_SEC_CONTACT"):
+    ] if need_directory else []
+    if listings and market_feeds.alpaca_headers() and any(monitor_catalog.us_listing(row) for row in listings):
+        result.append(("alpaca_iex", 60, market_feeds.latest_trades, market_feeds.save_trades))
+    if need_directory and os.getenv("STOCKINSIGHT_SEC_CONTACT", "").strip():
         result.append(
             (
                 "sec-directory",

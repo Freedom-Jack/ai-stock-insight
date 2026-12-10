@@ -45,11 +45,13 @@
 {% else %}<div id="view" aria-busy="true"><p class="loading" role="status">正在载入…</p></div>{% endif %}
 {% elif section=='Research' %}
 {% if case is defined %}<a href="/research">← 返回研究列表</a><h2>{{ case.question }}</h2><p class="dim">建案时间 {{ case.created_at }} · {{ case.id }}</p>
-{% for job in case.jobs %}<article><h3>{{ job.question }}</h3><p class="dim">{{ job.state }} · 信息截止 {{ job.cutoff }}</p>
-{% if job.result and job.result.conclusion_level %}<p>结论等级 · {{ {'exploratory':'探索性判断','candidate':'候选结论','legacy_ungraded':'历史记录，未分级'}[job.result.conclusion_level] }}</p>{% endif %}
+{% for job in case.jobs %}<article id="{{ job.id }}"><h3>第 {{ job.ordinal }} 期 · {{ job.question }}</h3><p class="dim">{{ job.state }} · 信息截止 {{ job.cutoff }}</p>
+{% if job.result and job.result.conclusion_level %}<p>结论等级 · {{ {'exploratory':'探索性判断','candidate':'候选结论','scenario_only':'仅限假设情景','legacy_ungraded':'历史记录，未分级'}[job.result.conclusion_level] }}</p>{% endif %}
 {% if job.result %}{% if job.result.state=='gap' %}<h3>证据不足</h3><p>{{ job.result.reason }}</p>{% endif %}{% if job.result.hypothesis %}<p>{{ job.result.hypothesis }}</p>{% endif %}{% if job.result.alternative %}<p>其他解释 · {{ job.result.alternative }}</p>{% endif %}{% if job.result.next_check %}<p>下次核实 · {{ job.result.next_check }}</p>{% endif %}{% for calc in job.result.calculations %}<pre>{{ calc|tojson(indent=2) }}</pre>{% endfor %}
-{% for ref in job.result.citations %}<blockquote>{{ ref.text }}<small><a href="/research/evidence/{{ ref.id }}">{{ ref.title or ref.id }} · {{ ref.locator }}</a></small></blockquote>{% endfor %}
-<details><summary>完整研究结果</summary><pre>{{ job.result|tojson(indent=2) }}</pre></details>{% else %}<p>等待研究结论。</p>{% endif %}</article>{% endfor %}{{ ask_form('/research/cases/' ~ case.id ~ '/follow-up',true) }}
+{% for ref in job.result.citations %}<blockquote>{{ ref.text }}<small><a href="/research/evidence/{{ ref.id }}?cutoff={{ job.cutoff|urlencode }}">{{ ref.title or ref.id }} · {{ ref.locator }}</a></small></blockquote>{% endfor %}
+{% if job.result.conclusion_level == 'scenario_only' %}{% include 'stress_result.html' %}{% endif %}
+<details><summary>完整研究结果</summary><pre>{{ job.result|tojson(indent=2) }}</pre></details>{% else %}<p>等待研究结论。</p>{% endif %}
+{% include 'research_review.html' %}</article>{% endfor %}{{ ask_form('/research/cases/' ~ case.id ~ '/follow-up',true) }}
 {% elif passage is defined %}<a href="/research">← 返回研究</a><h2>{{ passage.title }}</h2><blockquote>{{ passage.text }}</blockquote><dl><dt>定位</dt><dd>{{ passage.locator }}</dd><dt>发布</dt><dd>{{ passage.published_at or '未提供' }}</dd><dt>收到</dt><dd>{{ passage.received_at }}</dd><dt>原文 SHA-256</dt><dd><code>{{ passage.version_hash }}</code></dd></dl>{% if passage.source_url and passage.source_url.startswith(('http://','https://')) %}<a href="{{ passage.source_url }}">原文 ↗</a>{% endif %}
 {% elif comparison is defined %}<a href="/research">← 返回研究</a><h2>财务比较结果</h2><pre>{{ comparison|tojson(indent=2) }}</pre>
 {% else %}<div id="view" aria-busy="true"><p class="loading" role="status">正在载入…</p></div>
@@ -78,6 +80,13 @@
 <details><summary>导入冻结快照 JSON</summary><form method="post" action="/portfolio/import">{{ token() }}<label>快照内容<textarea name="packet" required rows="6"></textarea></label><button>导入到私有组合</button></form></details>
 <h2>已保存报告</h2>{% for ref in reports %}<p><a href="/portfolio/reports/{{ ref }}">{{ ref[:16] }}</a></p>{% else %}<p>暂无报告。</p>{% endfor %}</details>{% endif %}
 {% elif section=='Status' %}
+<h2>关注范围与信源</h2>
+<div class="scroll"><table><thead><tr><th>覆盖范围</th><th>启用依据</th><th>匹配来源</th><th>最近检查正常</th></tr></thead><tbody>
+{% for pack in board.source_packs %}<tr><td>{{ pack.label }}</td><td>{{ pack.reasons|join('、') }}</td><td>{{ pack.sources|join('、') or '待补源' }}</td><td>{{ pack.healthy_count }} / {{ pack.sources|length }}</td></tr>
+{% else %}<tr><td colspan="4">当前关注范围尚未匹配到信源</td></tr>{% endfor %}</tbody></table></div>
+{% if board.gaps %}<details><summary>覆盖缺口与断档（{{ board.gaps|length }}）</summary><ul>
+{% for gap in board.gaps %}<li>{{ gap.source_id }} · {{ gap.detail }}{% if gap.start_at %} · {{ gap.start_at }} 至 {{ gap.end_at }}{% endif %}</li>{% endfor %}
+</ul></details>{% endif %}
 <details><summary>监控延迟 · 最近 24 小时收件</summary>
 <p>每个数值为平均秒数，括号内为有时间记录的版本数。交付取首次回调接收或主助手观察回执。</p>
 <div class="scroll"><table><thead><tr><th>来源 / 车道 / Tier</th><th>公开到采集</th><th>采集到研判</th><th>研判到交付</th><th>逾时待确认</th></tr></thead><tbody>

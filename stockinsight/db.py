@@ -50,7 +50,7 @@ def migrations():
     parts = [base] + [(folder / (name + ".sql")).read_text(encoding="utf-8")
                       for name in ("watchlists", "research", "monitor", "delivery")]
     return ("\n".join(parts), *((folder / name).read_text(encoding="utf-8")
-                                 for name in ("analysis.sql", "research_tasks.sql")))
+                                 for name in ("analysis.sql", "research_tasks.sql", "external_tools.sql", "research_reviews.sql")))
 
 
 def _apply(conn, script):

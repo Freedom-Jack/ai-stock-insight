@@ -26,7 +26,9 @@ export function focusPanel(onSave) {
     const profile = await api('focus');
     const fields = {};
     const controls = [
+      ['regions', '关注地区（如美国、中国、欧洲、全球）'],
       ['topics', '关注主题'],
+      ['risks', '重点风险（如利率、出口管制）'],
       ['priority_symbols', '优先标的'],
       ['muted_categories', '静音类别'],
     ].map(([key, label]) => {
@@ -41,8 +43,13 @@ export function focusPanel(onSave) {
         .map(([k, v]) => k + '=' + v)
         .join('\n'),
     );
-    return form([...controls, field('类别分级规则', overrides)], '保存偏好', async () => {
+    const cadence = h('input', { type: 'number', min: 1, max: 10080, step: 1,
+      value: profile.digest_interval_minutes, placeholder: '沿用服务简报时段' });
+    return form([...controls, field('简报间隔（分钟）', cadence), field('类别分级规则', overrides),
+      h('a', { href: '/status' }, '查看信源覆盖与缺口')], '保存偏好', async () => {
       const changes = {};
+      const minutes = cadence.value === '' ? null : Number(cadence.value);
+      if (minutes !== profile.digest_interval_minutes) changes.digest_interval_minutes = minutes;
       for (const [key, input] of Object.entries(fields)) {
         const values = split(key === 'priority_symbols' ? input.value.toUpperCase() : input.value);
         if (JSON.stringify(values) !== JSON.stringify(profile[key])) changes[key] = values;

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import db, evidence, monitor_stream, portfolio_xray, preferences, research, research_harness, routing, universe, workbench
+from . import db, evidence, monitor_catalog, monitor_stream, portfolio_xray, preferences, research, research_harness, routing, universe, workbench
 
 
 class Input(BaseModel):
@@ -89,9 +89,10 @@ def routes(path,private_portfolio):
     def watchlists():
         with closing(db.connect(path)) as conn:
             lists = universe.watchlist(conn)
+            plan, _ = monitor_stream.source_plan(conn)
             for group in lists["watchlists"]:
                 for member in group["members"]:
-                    member["source_ids"] = workbench.issuer_sources(member)
+                    member["source_ids"] = monitor_catalog.issuer_source_ids(member, plan.sources)
             symbols = {m["ticker"] for w in lists["watchlists"] for m in w["members"]}
             trades = [dict(r) for r in conn.execute("SELECT * FROM latest_trades") if r["symbol"] in symbols]
             return {**lists,"iex_trades":trades,"recent_signals":{

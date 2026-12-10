@@ -2,8 +2,8 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from . import market_feeds, monitor_feeds
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
+from . import external_tools, market_feeds, monitor_feeds, stress
 
 
 class Strict(BaseModel):
@@ -11,13 +11,26 @@ class Strict(BaseModel):
 
 
 Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]
-Claim = Literal["fact_check", "operating_mechanism", "event_study", "stock_selection", "market_timing"]
+NoteAdapter = TypeAdapter(Note)
+Claim = Literal["fact_check", "operating_mechanism", "event_study", "stock_selection", "market_timing", "stress_scenario"]
 
 
 class Plan(Strict):
     claim_type: Claim
     competing_explanation: Note
     falsifier: Note
+    stress_inputs: stress.StressInputs | None = None
+
+    @model_validator(mode="after")
+    def check_scenario(self):
+        if (self.claim_type == "stress_scenario") != (self.stress_inputs is not None):
+            raise ValueError("Supply normalized stress assumptions only for a stress scenario.")
+        return self
+
+
+class ScenarioReview(Strict):
+    alternative: Note
+    next_check: Note
 
 
 class Sample(Strict):
@@ -44,6 +57,7 @@ class Gap(Strict):
 
 
 REQUIRES = {
+    "stress_scenario": {"deterministic_scenario"},
     "fact_check": {"frozen_passage"},
     "operating_mechanism": {"primary_disclosure"},
     "event_study": {"timestamped_event", "benchmark_returns", "actionable_prices"},
@@ -56,6 +70,9 @@ RETURN_CLAIMS = {"event_study", "stock_selection", "market_timing"}
 
 def capability(origin):
     """Describe the representation actually archived by our adapter, including its blind spots."""
+    external = external_tools.source_manifest(origin)
+    if external:
+        return external
     provides = {"frozen_passage"}
     coverage = "Public passage or publisher excerpt"
     latency = "Publisher and polling dependent"
@@ -66,11 +83,7 @@ def capability(origin):
         source = market_feeds.company(origin.split(":",1)[1])
     if origin.startswith("sec:") and origin[4:].isascii() and origin[4:].isdigit() and len(origin)==14:
         source = monitor_feeds.source_for_issuer(origin[4:])
-    if origin == "sec":
-        coverage = "Latest captured quarterly SEC company-concept values, up to 12 periods"
-        latency = "On-demand capture after filing"
-        provides.add("primary_disclosure")
-    elif source:
+    if source:
         coverage = {"edgar":"Latest filtered market filing index, up to 100 entries per poll",
                     "regulation":"BIS and USTR published documents, date precision",
                     "filing":"Recent filings for one verified CIK","issuer":"Watched issuer announcement",
@@ -78,6 +91,10 @@ def capability(origin):
                     "macro":"Official agency releases","news":"Publisher feed excerpts"}[source.kind]
         if source.kind!="news":
             provides.add("primary_disclosure")
+    elif origin in {"fed_calendar", "issuer_news", "nvda_events", "anthropic_ir", "amd_ir_news"}:
+        # Previously collected primary passages keep their provenance after a feed is retired.
+        coverage = "Archived FOMC schedule" if origin == "fed_calendar" else "Archived issuer announcement"
+        provides.add("primary_disclosure")
     return dict(origin=origin, coverage=coverage, latency=latency, guarantees=sorted(provides),
                 poll_interval_seconds=source.interval if source else None,
                 includes_delisted_universe=False, restatement_point_in_time=False)
@@ -86,8 +103,8 @@ def capability(origin):
 def assess(claim, sources):
     supplied = {g for s in sources for g in s["guarantees"]}
     missing = sorted(REQUIRES[claim] - supplied)
-    return dict(required=sorted(REQUIRES[claim]), missing=missing,
-                ceiling="exploratory" if missing else "candidate")
+    ceiling = "scenario_only" if claim == "stress_scenario" else "candidate"
+    return dict(required=sorted(REQUIRES[claim]), missing=missing, ceiling="exploratory" if missing else ceiling)
 
 
 def audit(plan, result, passages):

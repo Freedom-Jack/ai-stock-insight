@@ -12,7 +12,7 @@ from functools import partial
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit, urlunsplit
 
-from . import assistant_events, evidence, market_feeds, monitor_feeds, routing, universe, watch_sources
+from . import assistant_events, evidence, monitor_catalog, monitor_feeds, preferences, reviews, routing, universe, watch_sources
 from .db import connect, instant, now, uid, write
 
 
@@ -39,18 +39,18 @@ def listing_groups(rows):
     return aliases
 
 
-def _sources(db):
+def source_plan(db):
     rows = universe.active_instruments(db)
     aliases = listing_groups(rows)
     active = [row for row in rows if row["id"] == aliases[row["id"]]]
-    ciks = {row["cik"] for row in active if row.get("cik")}
-    sources = {k: s for k, s in monitor_feeds.SOURCES.items() if not s.cik or s.cik in ciks}
-    sources.update(market_feeds.configured(active))
-    for listing in active:
-        if listing.get("cik") and not listing.get("identity_conflict"):
-            source = monitor_feeds.source_for_issuer(listing["cik"])
-            sources[source.id] = source
-    return sources, active
+    issuers = [r[0] for r in db.execute("""SELECT DISTINCT issuer_cik FROM review_rules
+        WHERE kind='periodic_filing' AND state='active'""")]
+    return monitor_catalog.resolve(preferences.profile(db), active, review_issuers=issuers), active
+
+
+def _sources(db):
+    plan, active = source_plan(db)
+    return plan.sources, active
 
 
 def _decide(source, item, listings):
@@ -63,8 +63,7 @@ def _decide(source, item, listings):
             reason = "A watched issuer filed a periodic or current report."
             uncertainty = "The SEC index establishes the form and accession. The filing's terms require the actual document."
     elif source.kind == "halt":
-        hits = [row for row in listings if row.get("ticker") == item.get("symbol") and
-                row.get("resolution_status") in {"resolved","identified_listing"} and row.get("currency")=="USD"]
+        hits = [row for row in listings if monitor_catalog.us_listing(row) and row["ticker"] == item.get("symbol")]
         if not hits or len({(r["listing_exchange"], r["security_type"]) for r in hits}) != 1:
             return None
         reason = "An exchange trading halt or resumption affects a watched listing."
@@ -137,10 +136,11 @@ def record(db, source, item, raw, received_at, listings, *, baseline=False, reco
         db.executemany("INSERT OR IGNORE INTO event_evidence VALUES(?,?,?,?,?,?)",
                        [(event_id,prior["version"],p,source.id,external,digest) for p in passages])
         return False
-    alert_id = f"alert_{event_id}.{version}" if decision else None
+    alert_id = f"alert_{event_id}.{version}" if decision and source.policy.timeout_tier is not None else None
     report = None
     if alert_id:
         report = dict(alert_id=alert_id, event_id=event_id, version=version, headline=title, detail=excerpt,
+                      timeout_tier=source.policy.timeout_tier,
                       impact=reason, why_it_matters=reason, affected=sorted({row["ticker"] for row in hits}),
                       uncertainty=uncertainty, previous_alert_id=prior["alert_id"] if prior else None,
                       evidence_status="publisher_report" if source.kind=="news" else "primary",
@@ -156,16 +156,17 @@ def record(db, source, item, raw, received_at, listings, *, baseline=False, reco
          item.get("sequence"),item.get("updated_at"),lane,recovery if lane in ("fast","batch") else None,
          json.dumps(item.get("symbols",[])),admission_reason,item.get("publication_date")))
     db.executemany("INSERT INTO event_evidence VALUES(?,?,?,?,?,?)", [(event_id,version,p,source.id,external,digest) for p in passages])
+    if source.kind == "filing" and item.get("form") in ("10-Q", "10-K"):
+        reviews.on_filing(db, issuer_cik, external, published, received_at, passages, event_id, version)
     return True
 
 
 def tick(db, *, at=None, fetch=None, lane=None):
     stamp = instant(at or now())
     with write(db):
+        reviews.expire(db, stamp)
         sources, listings = _sources(db)
-        adapters = {key: (interval, read, apply) for key, interval, read, apply in watch_sources.sources()}
-        if market_feeds.alpaca_headers():
-            adapters["alpaca_iex"] = (60,market_feeds.latest_trades,market_feeds.save_trades)
+        adapters = {key: (interval, read, apply) for key, interval, read, apply in watch_sources.sources(listings)}
         intervals = {key: source.interval for key, source in sources.items()}
         intervals.update({key: settings[0] for key, settings in adapters.items()})
         existing = {r["source_id"]: r["active"] for r in db.execute("SELECT source_id,active FROM feed_state")}
@@ -233,12 +234,13 @@ def tick(db, *, at=None, fetch=None, lane=None):
                 gap = packet.get("gap") or ("Source has no verified historical window." if offline and not window_ok else None)
                 if gap:
                     db.execute("INSERT OR IGNORE INTO feed_gaps VALUES(?,?,?,?)",(key,last,stamp,gap))
+                body = evidence.SourceBody(packet["raw"]) if packet["items"] else None
                 for item in packet["items"]:
                     event_time = item.get("updated_at") or item.get("published_at")
                     if sources[key].kind=="halt":
                         event_time = item.get("occurred_at")
                     fresh = event_time and _shift(received,-120) <= instant(event_time) <= received
-                    observed += record(db, sources[key], item, packet["raw"], received, listings,
+                    observed += record(db, sources[key], item, body, received, listings,
                                        baseline=last is None and not fresh, recovery=None if fresh else group)
                 etag, modified = packet.get("etag"), packet.get("last_modified")
                 watermark = packet.get("watermark",stamp)
@@ -358,13 +360,12 @@ def coverage(db):
         source.pop("lease")
         source["replaying"] = bool(source.pop("cursor"))
     gaps = [{"source_id": r["source_id"], "detail": r["detail"] or r["coverage"]} for r in sources if r["coverage"] != "ok"]
-    gaps.extend({"source_id": "listing:" + row["id"], "detail": f"No verified SEC issuer for {row.get('ticker') or row['id']}."}
-                for row in universe.active_instruments(db) if not row.get("cik") and row.get("security_type") != "ETF")
+    plan, _ = source_plan(db)
+    healthy = {row["source_id"] for row in sources if row["coverage"] == "ok"}
+    for pack in plan.packs:
+        pack["healthy_count"] = len(healthy.intersection(pack["sources"]))
+    gaps.extend(plan.gaps)
     gaps.extend(dict(row) for row in db.execute("SELECT * FROM feed_gaps ORDER BY end_at DESC LIMIT 100"))
-    if not market_feeds.alpaca_headers():
-        gaps.append({"source_id":"alpaca","detail":"Optional market news and IEX trade credentials unavailable."})
-    if not market_feeds.configured().get("finnhub_general"):
-        gaps.append({"source_id":"finnhub_general","detail":"Optional redundant market wire is unconfigured."})
     queue = [dict(r) for r in db.execute("""SELECT lane,state,count(*) AS tasks,min(created_at) AS oldest
                FROM agent_tasks WHERE scope='public' GROUP BY lane,state""")]
     stamp = now()
@@ -372,7 +373,7 @@ def coverage(db):
         (SELECT max(claimed_at) FROM agent_claims WHERE scope='public') AS last_claim,
         (SELECT count(*) FROM agent_tasks WHERE scope='public' AND state='expired'
           AND deadline BETWEEN ? AND ?) AS expired_last_hour""", (_shift(stamp,-3600),stamp)).fetchone()
-    return {"sources": sources, "gaps": gaps,"worker":queue,"worker_activity":dict(activity),
+    return {"sources": sources, "source_packs": plan.packs, "gaps": gaps,"worker":queue,"worker_activity":dict(activity),
             "latency":routing.latency(db,stamp)}
 
 

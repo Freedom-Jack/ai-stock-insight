@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import api, assistant_events, assistant_mcp, backup, config, db, evidence, monitor_stream, ownership, portfolio, research, routing, universe
+from . import api, assistant_events, assistant_mcp, backup, config, db, evidence, monitor_stream, ownership, portfolio, research, reviews, routing, universe
 
 
 def _same(left, right):
@@ -185,6 +185,21 @@ def application(path, port, login_code, *, csrf=None):
         form = await fields(req)
         with closing(db.connect(path)) as conn:
             research.follow_up(conn, case_id, form.get("question", ""), form.get("request_key"))
+        return _see("/research/cases/" + quote(case_id, safe=""))
+
+    @app.post("/research/jobs/{job_id}/reviews/{action}")
+    async def review(req: Request, job_id: str, action: str):
+        form = await fields(req)
+        with closing(db.connect(path)) as conn:
+            if action == "confirm":
+                reviews.confirm(conn, job_id, form)
+            elif action == "calibrate":
+                reviews.calibrate(conn, job_id, form.get("outcome"), form.get("reason"))
+            elif action == "stop":
+                reviews.stop(conn, job_id, form.get("reason"))
+            else:
+                raise HTTPException(404, "Unknown review action.")
+            case_id = conn.execute("SELECT case_id FROM research_jobs WHERE id=?", (job_id,)).fetchone()[0]
         return _see("/research/cases/" + quote(case_id, safe=""))
 
     @app.get("/research/evidence/{passage_id}")

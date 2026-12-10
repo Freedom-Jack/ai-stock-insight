@@ -5,7 +5,7 @@ import secrets
 from contextlib import nullcontext
 from pydantic import TypeAdapter
 
-from . import agent_tasks as tasks, evidence, research_harness as harness
+from . import agent_tasks as tasks, evidence, external_tools, research_harness as harness, reviews, stress
 from .db import instant, now, uid, write
 
 
@@ -122,6 +122,12 @@ def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, req
                 raise ValueError("Research requires a verified issuer identity.")
         elif instrument_id:
             issuer_cik = _listing_cik(conn,instrument_id,at)
+            if not issuer_cik and cutoff is None:
+                # Today's workbench selection can have been verified after its snapshot was accepted.
+                binding = conn.execute("""SELECT i.cik FROM instruments i JOIN watchlist_members m ON m.instrument_id=i.id
+                    JOIN watchlists w ON w.active_snapshot_id=m.snapshot_id WHERE i.id=? AND i.resolution_status='resolved'
+                    LIMIT 1""", (instrument_id,)).fetchone()
+                issuer_cik = binding[0] if binding else None
         conn.execute(
             "INSERT INTO research_cases VALUES(?,?,?,?,?)",
             (case_id, instrument_id, issuer_cik, question, stamp),
@@ -179,14 +185,20 @@ def case(conn, case_id):
         FROM research_jobs WHERE case_id=? ORDER BY ordinal""",
         (case_id,),
     ):
-        jobs.append({**dict(job), "result": _result(conn, job) if job["result"] else None})
-    return {**dict(row), "case_id": case_id, "jobs": jobs}
+        captures = conn.execute("""SELECT a.tool,a.document_id,a.checked_at,d.source_url,d.version_hash
+            FROM research_acquisitions a JOIN documents d ON d.id=a.document_id WHERE job_id=?
+            ORDER BY checked_at,document_id""", (job["id"],))
+        jobs.append({**dict(job), "acquisitions": [dict(row) for row in captures],
+                     "result": _result(conn, job) if job["result"] else None})
+    return {**dict(row), "case_id": case_id, "jobs": jobs, "review_conditions": reviews.records(conn, case_id)}
 
 
 def _job(conn, ident):
     row = conn.execute(
-        """SELECT j.*,c.instrument_id,c.issuer_cik FROM research_jobs j JOIN research_cases c
-        ON c.id=j.case_id WHERE j.id=?""",
+        """SELECT j.*,c.instrument_id,c.issuer_cik,
+        (SELECT trigger_key FROM review_runs r WHERE (r.job_id=j.id OR r.evidence_job=j.id)
+         AND r.event_id IS NOT NULL) AS filing_accession
+        FROM research_jobs j JOIN research_cases c ON c.id=j.case_id WHERE j.id=?""",
         (ident,),
     ).fetchone()
     if not row:
@@ -231,16 +243,26 @@ def _authorize(conn, job_id, worker_key, *, planned=True):
 def task_context(conn, context):
     job = _job(conn, context["job_id"])
     frozen_plan = json.loads(job["preflight"]) if job["preflight"] else None
+    scenario = (frozen_plan or {}).get("claim_type", context.get("requested_claim")) == "stress_scenario"
     return {**context, "issuer_cik":job["issuer_cik"], "instrument_id":job["instrument_id"],
+            **reviews.context(conn, job["id"], bool(frozen_plan)),
             "plan":frozen_plan, "plan_schema":harness.Plan.model_json_schema(),
-            "result_schema":TypeAdapter(harness.Finding | harness.Gap).json_schema(),
-            "instructions":"Use plan_research(task_id, lease, plan) before reading or comparing evidence. "
+            "result_schema":(harness.ScenarioReview.model_json_schema() if scenario else
+                             TypeAdapter(harness.Finding | harness.Gap).json_schema()),
+            "instructions":("Freeze a stress_scenario plan with hypothetical inputs. Inspect the computed paths in "
+                            "plan.projection before submitting alternative and next_check." if scenario else
+                           "Use plan_research(task_id, lease, plan) before reading or comparing evidence. "
                            "Use list_evidence, read_evidence and compare_financials with task_id and lease. "
-                           "Submit a finding or an empty-evidence gap via submit_task."}
+                           "For a filing review, inspect review.prior_finding and capture_public(sec_filing) for the "
+                           "trigger accession. Review its primary text in the returned evidence_job. "
+                           "Discover eligible acquisitions with list_research_tools. Use capture_public after planning; "
+                           "new material is citable in a follow-up with a new cutoff. "
+                           "Submit a finding or an empty-evidence gap via submit_task.")}
 
 
 def preflight(conn, task_id, lease, plan):
-    proposal = harness.Plan.model_validate(plan).model_dump()
+    model = harness.Plan.model_validate(plan)
+    proposal = model.model_dump(exclude_none=True)
     with _tx(conn):
         job = _authorize(conn, task_id, lease, planned=False)
         requested = _context(conn, task_id).get("requested_claim")
@@ -251,10 +273,12 @@ def preflight(conn, task_id, lease, plan):
             if any(saved[k] != v for k,v in proposal.items()) or saved.get("legacy"):
                 raise ValueError("Frozen plan is immutable. Open a follow-up for a different method.")
             return saved
-        origins = [s["origin"] for s in _sources(conn,job,origins_only=True)]
-        manifests = [harness.capability(origin) for origin in origins]
+        manifests = ([stress.CAPABILITY] if model.stress_inputs else
+                     [harness.capability(s["origin"]) for s in _sources(conn,job,origins_only=True)])
         saved = dict(**proposal, sources=manifests, cutoff=job["cutoff"], planned_at=now(),
                      **harness.assess(proposal["claim_type"], manifests))
+        if model.stress_inputs:
+            saved["projection"] = stress.calculate(model.stress_inputs)
         conn.execute("UPDATE research_jobs SET preflight=? WHERE id=?", (tasks.encoded(saved),task_id))
         return saved
 
@@ -291,23 +315,37 @@ def _belongs(scope, passage):
     return scope["issuer_cik"] is None
 
 
+# A later edition of an issuer case can cite unscoped literature fetched for that case.
+# Both the document and its first case receipt must belong to the frozen view.
+_ACQUIRED = """SELECT 1 FROM research_acquisitions a JOIN research_jobs owner ON owner.id=a.job_id
+    WHERE owner.case_id=:case_id AND owner.ordinal<:ordinal AND a.checked_at<=:cutoff AND a.document_id="""
+
+
 def _passage(conn, job, ref):
     item = evidence.passage(conn, ref, cutoff=job["cutoff"])
     assigned = conn.execute(
         "SELECT 1 FROM job_passages WHERE job_id=? AND passage_id=? AND assigned=1", (job["id"], ref)
     ).fetchone()
-    if item["seq"] > job["frozen_seq"] or (not _belongs(job, item) and not assigned):
+    if item["seq"] > job["frozen_seq"] or (not _belongs(job, item) and not assigned and
+            not conn.execute(_ACQUIRED + ":document_id", {**job, "document_id":item["document_id"]}).fetchone()):
         raise ValueError("Passage outside the job scope.")
     return item
 
 
-def sources(conn, job_id, worker_key):
-    return _sources(conn, _authorize(conn, job_id, worker_key))
+def sources(conn, job_id, worker_key, query=None):
+    if query is not None:
+        query = _text(query, "local evidence search", 160)
+    return _sources(conn, _authorize(conn, job_id, worker_key), query=query)
 
 
-def _sources(conn, job, *, origins_only=False):
+def _sources(conn, job, *, origins_only=False, query=None, received_after=None):
     job_id = job["id"]
     fields = "DISTINCT d.origin" if origins_only else "p.id,d.title,p.locator,d.source_url,d.origin"
+    search_filter = ""
+    if query:
+        match = "instr(lower(p.text),lower(:query))"
+        search_filter = f" AND {match}>0"
+        fields += f",substr(p.text,max(1,{match}-60),240) AS preview"
     order = (" ORDER BY d.origin" if origins_only else
              " ORDER BY EXISTS(SELECT 1 FROM job_passages a WHERE a.job_id=:job AND a.passage_id=p.id AND a.assigned=1) DESC, d.seq DESC,p.rowid LIMIT 200")
     return [
@@ -315,11 +353,13 @@ def _sources(conn, job, *, origins_only=False):
         for r in conn.execute(
             f"""SELECT {fields} FROM passages p JOIN documents d ON d.id=p.document_id
         WHERE d.seq<=:frozen_seq AND d.received_at<=:cutoff AND p.available_at<=:cutoff
+        AND (:received_after IS NULL OR max(d.received_at,p.available_at,coalesce(d.published_at,''))>:received_after)
         AND (d.published_at IS NULL OR d.published_at<=:cutoff) AND ((:instrument_id IS NULL AND :issuer_cik IS NULL)
             OR d.issuer_cik=:issuer_cik OR (d.instrument_id=:instrument_id AND
             (d.issuer_cik IS NULL OR :issuer_cik IS NULL OR d.issuer_cik=:issuer_cik)) OR EXISTS(
-            SELECT 1 FROM job_passages a WHERE a.job_id=:job AND a.passage_id=p.id AND a.assigned=1))""" + order,
-            {**job, "job":job_id},
+            SELECT 1 FROM job_passages a WHERE a.job_id=:job AND a.passage_id=p.id AND a.assigned=1)
+            OR EXISTS({_ACQUIRED}d.id))""" + search_filter + order,
+            {**job, "job":job_id, "query":query, "received_after":received_after},
         )
     ]
 
@@ -365,11 +405,37 @@ def compare(conn, job_id, worker_key, current, baseline):
 
 def apply(conn, row, context, result, stamp):
     job = _job(conn, row["id"])
-    if "reason" in result:
+    plan = json.loads(job["preflight"] or "{}")
+    filing = None
+    if job["filing_accession"]:
+        filing = conn.execute("""SELECT e.url FROM review_runs r JOIN event_versions e
+            ON (e.event_id,e.version)=(r.event_id,r.event_version) WHERE r.job_id=? OR r.evidence_job=?""",
+                              (job["id"], job["id"])).fetchone()[0]
+    if plan.get("claim_type") == "stress_scenario":
+        review = harness.ScenarioReview.model_validate(result)
+        gap = plan["projection"]["paths"]["gap"]
+        breaches = sum(s["first_shortfall_day"] is not None for s in gap.values())
+        saved = dict(state="accepted", **review.model_dump(), preflight=plan, conclusion_level="scenario_only",
+                     hypothesis=f"假设跳空下跌 {plan['stress_inputs']['decline_pct']}% 时，四种方案中有 {breaches} 种触及资金缺口。",
+                     audit=dict(return_signal_validated=False, limitations=plan["projection"]["limitations"]),
+                     passage_ids=[], calculation_ids=[])
+    elif "reason" in result:
         gap = harness.Gap.model_validate(result)
-        if _sources(conn, job):
+        code = "no_eligible_evidence"
+        if filing:
+            code = "missing_trigger_filing"
+            available = conn.execute("""SELECT 1 FROM documents WHERE origin='sec_filing' AND source_url=?
+                AND issuer_cik=? AND received_at<=? AND seq<=? LIMIT 1""",
+                                     (filing, job["issuer_cik"], job["cutoff"], job["frozen_seq"])).fetchone()
+        else:
+            prior = conn.execute("""SELECT j.cutoff FROM review_runs r JOIN research_jobs j ON j.id=r.prior_job
+                                    WHERE r.job_id=? AND r.trigger_key='deadline'""", (job["id"],)).fetchone()
+            if prior:
+                code = "no_new_evidence"
+            available = _sources(conn, job, origins_only=True, received_after=prior[0] if prior else None)
+        if available:
             raise ValueError("Eligible evidence exists. Inspect it before submitting a research result.")
-        saved = dict(state="gap", gap_code="no_eligible_evidence", **gap.model_dump(),
+        saved = dict(state="gap", gap_code=code, **gap.model_dump(),
                      passage_ids=[], calculation_ids=[])
     else:
         if not job["preflight"]:
@@ -386,12 +452,14 @@ def apply(conn, row, context, result, stamp):
                                 (job["id"], ref)).fetchone():
                 raise ValueError("A citation must be read by the assigned worker.")
             passages.append(_passage(conn, job, ref))
+        if filing and not any(p["origin"] == "sec_filing" and p["source_url"] == filing and
+                              p["issuer_cik"] == job["issuer_cik"] for p in passages):
+            raise ValueError("Cite the triggered primary filing or record the missing filing as a gap.")
         for ref in calcs:
             pair = conn.execute("SELECT current_ref,baseline_ref FROM financial_calculations WHERE job_id=? AND id=?",
                                 (job["id"], ref)).fetchone()
             if not pair or not set(pair).issubset(refs):
                 raise ValueError("A calculation must cite both inputs from this assignment.")
-        plan = json.loads(job["preflight"])
         audit = harness.audit(plan, finding, passages)
         saved = dict(state="accepted", **finding.model_dump(exclude={"sample","conclusion_level","rival_status","rival_passage_ids"}),
                      preflight=plan, audit=audit, conclusion_level=audit["level"])
@@ -405,6 +473,7 @@ def _finish(conn, job, result, stamp):
     conn.execute("UPDATE outbox SET active=0 WHERE id=?", (job["id"],))
     conn.execute("UPDATE deliveries SET state='retired' WHERE event_id=? AND state IN ('pending','sending')",
                  (job["id"],))
+    reviews.publish(conn, job, result, stamp)
 
 
 def expired(conn, task_id, stamp):
@@ -434,43 +503,28 @@ def close_gap(conn, job_id, worker_key, reason, next_check):
                           json.dumps(["gap",reason,next_check]))
 
 
-def capture_public(conn, job_id, worker_key, provider):
-    from .watch_sources import get_bytes
+def list_research_tools(conn, job_id, worker_key, query="", after=""):
+    job = _authorize(conn, job_id, worker_key, planned=False)
+    return external_tools.discover(job, query, after)
 
+
+def capture_public(conn, job_id, worker_key, provider, reference=None):
     job = _authorize(conn, job_id, worker_key)
-    tags = {
-        "sec": evidence.SEC_TAG,
-        "sec_revenue": evidence.SEC_TAG,
-        "sec_operating_income": "OperatingIncomeLoss",
-    }
-    if provider not in tags:
-        raise ValueError("Choose sec or sec_operating_income.")
-    if not job["issuer_cik"]:
-        raise ValueError("EDGAR acquisition requires a verified issuer.")
-    cik, tag = job["issuer_cik"], tags[provider]
-    url = f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{tag}.json"
-    raw = get_bytes(url, limit=8_000_000)
-    received = now()
-    rows = evidence._sec_rows(raw, received, cik, tag=tag)
-    if not rows:
-        raise ValueError("No comparable standalone-quarter filings were available.")
+    tool, document = external_tools.acquire(conn, job, provider, reference)
     with _tx(conn):
         _authorize(conn, job_id, worker_key)
-        saved = evidence.capture(
-            conn,
-            instrument_id=job["instrument_id"],
-            issuer_cik=cik,
-            origin="sec",
-            source_url=url,
-            title=f"EDGAR {tag} for CIK {cik}",
-            raw=raw,
-            received_at=received,
-            retention="full",
-            passages=[dict(locator=loc, text=text, financial=fact) for loc, text, _, fact in rows],
-        )
-    return {
-        **saved,
-        "status": "ok",
-        "checked_at": received,
-        "next": "Open a follow-up to use newly received evidence.",
-    }
+        if document.get("status") == "gap":
+            return dict(**document, provider=tool.name, cutoff=job["cutoff"])
+        saved = evidence.capture(conn, **document, origin=tool.origin, retention="full",
+                                 instrument_id=job["instrument_id"] if document.get("issuer_cik") else None)
+        stamp = now()
+        conn.execute("""INSERT INTO research_acquisitions VALUES(?,?,?,?)
+                        ON CONFLICT(job_id,document_id,tool) DO NOTHING""",
+                     (job_id, saved["document_id"], tool.name, stamp))
+        if job["filing_accession"] and tool.name == "sec_filing":
+            follow = reviews.captured_filing(conn, job, saved, stamp)
+            if follow:
+                return dict(**saved, status="ok", provider=tool.name, cutoff=job["cutoff"],
+                            checked_at=document["received_at"], evidence_job=follow)
+    return dict(**saved, status="ok", provider=tool.name, cutoff=job["cutoff"], checked_at=document["received_at"],
+                next="Open a follow-up to use newly received evidence.")

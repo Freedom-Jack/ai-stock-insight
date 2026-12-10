@@ -10,7 +10,9 @@ Linux 部署使用专用的非 root `stockinsight` 账号。在 `/opt/stockinsig
 
 ## 采集与断档
 
-无密钥可使用 Nasdaq 停复牌、Fed/BLS/BEA、CNBC 与 BBC World/Technology。新闻源并行保留，任一来源故障时其余来源继续采集。个股每 60 秒检查已解析 CIK 的 SEC submissions，最近申报覆盖停机数小时的窗口。SEC 联系邮箱用于公开数据 User-Agent，无需注册。Nasdaq 每分钟至多一次请求，跨日恢复时交替取当前及历史日期。间隔都是调度目标，发布延迟、上游配额、名单规模和网络会影响实际时效。[SEC 数据接口](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) · [Nasdaq 停牌源](https://www.nasdaqtrader.com/Trader.aspx?cid=ps21&id=TradeHaltRSS)
+在 Monitor 或 Watchlist 的「关注偏好」填写地区、主题、重点风险与简报间隔，也可由主助手调用 `update_focus` 局部更新。例如 `{"changes":{"regions":["美国","中国"],"topics":["半导体"],"risks":["出口管制"],"digest_interval_minutes":120}}`。留空的间隔沿用服务配置。已接受的 Watchlist 成员独立参与选源。到 Status 查看匹配依据，再看最近成功时间、未配置的来源和断档窗口；主助手可用 `monitor_health` 读取同一结果。
+
+按范围启用的免费源包括 Nasdaq 停复牌、Fed/BLS/BEA、CNBC 与 BBC World/Technology。个股每 60 秒检查已解析 CIK 的 SEC submissions，断档时核对最近申报的日期范围。SEC 联系邮箱只用于发给 SEC 的 User-Agent，无需注册，缺失时列入缺口。Nasdaq 每分钟至多一次停牌请求，跨日恢复时交替取当前及历史日期。[SEC 数据接口](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) · [Nasdaq 停牌源](https://www.nasdaqtrader.com/Trader.aspx?cid=ps21&id=TradeHaltRSS)
 
 | 配置 | 用途与默认 |
 | --- | --- |
@@ -26,7 +28,13 @@ Linux 部署使用专用的非 root `stockinsight` 账号。在 `/opt/stockinsig
 
 Alpaca 的时间窗和页 token 与当页证据同事务提交，重复页面去重。可通过 Monitor 健康接口检查 watermark、provider_delay、replaying 与历史缺口，再比对事件 published_at 与 received_at。可回查来源补抓停机窗口，来源失败采用退避。三次连续失败后，Main inbox 会收到健康告警。[Alpaca 新闻参数与权限](https://docs.alpaca.markets/us/reference/news-3) · [IEX 成交](https://docs.alpaca.markets/us/reference/stocklatesttrades-1) · [Finnhub Market News / Company News](https://finnhub.io/docs/api)
 
-全市场 EDGAR Latest Filings 用同一 SEC 联系配置，每分钟按 8-K、Form 4、Schedule 13D 读取最新一页。8-K 与个股 submissions 按 accession 归并；未确定发行人敞口的全市场 Form 4 归档。最新页未覆盖上次轮询会记录缺口。Federal Register 每 10 分钟查 BIS 与 USTR 的最新已刊文件，出版日不推算为分钟级时间。现有按 CIK 启用的发行人 RSS 保留原始公告覆盖，统一使用 RSS 适配器。FOMC 会议日历保留官方 HTML 及完整性检查，格式失配会显示覆盖故障。[SEC Latest Filings 与 RSS](https://www.sec.gov/about/secrss.shtml) · [Federal Register API](https://www.federalregister.gov/developers/documentation/api/v1)
+全市场 EDGAR Latest Filings 用同一 SEC 联系配置，每分钟按 8-K、Form 4、Schedule 13D 读取最新一页。8-K 与个股 submissions 按 accession 归并；未确定发行人敞口的全市场 Form 4 归档。Federal Register 每 10 分钟查 BIS 与 USTR 的已刊文件，保留出版日。BLS 与 BEA 继续接收官方 iCalendar。FOMC 会议预告及公司 IR 独家新闻目前有缺口；已采集的旧版仍可回查。[SEC Latest Filings](https://www.sec.gov/about/rss-feeds) · [Federal Register API](https://www.federalregister.gov/developers/documentation/api/v1)
+
+| 跨市场订阅 | 采集与覆盖 |
+| --- | --- |
+| 国家统计局「最新发布」 | 每 15 分钟使用条件请求，未变更时使用 304。中文 RSS 含正文，单次上限 8 MB。按北京时间解释发布时刻。覆盖内地经济数据，产业政策与 A 股发行人另列缺口。[国家统计局订阅](https://www.stats.gov.cn/wzgl/rss/) |
+| 欧洲央行新闻 RSS | 每 10 分钟采集新闻稿、讲话和访谈，保留源提供的时区。用于欧元区和全球宏观研判。[欧洲央行订阅目录](https://www.ecb.europa.eu/home/html/rss.en.html) |
+| 香港金管局发布 API | 关注香港、中国或名单包含港股时，每 15 分钟取最近一页。日期保留到日，链接定位原公告。三项跨市场来源进入 Batch，超时保留未研判状态。[金管局接口](https://apidocs.hkma.gov.hk/documentation/press-releases/) |
 
 Status、`/api/v1/monitor/health` 和 MCP `monitor_health` 提供分段延迟。先看各段样本数，再查看公开到收件、收件到首次领取及完成研判、研判到回调接受或观察的耗时。原件降级数、缺回执和已确认超时分别计数。纯拉取交付需要主助手观察回执才能计入已证实交付。
 
@@ -41,6 +49,18 @@ Status、`/api/v1/monitor/health` 和 MCP `monitor_health` 提供分段延迟。
 - 两种唤醒共用上述领取循环。领取 research 后用 `plan_research(task_id, lease, plan)` 固定方法，再凭同一令牌读取段落、复算并提交。空证据可直接提交 reason 与 next_check。研究租约最长 15 分钟，每小时最多领取 12 次，新委托最长等待 7 天。升级前已完成的结论显示为历史未分级，进行中的旧客户端需重新领取。
 - **可选回调** 用 `STOCKINSIGHT_CALLBACK_HOSTS` 指定逗号分隔的精确域名或显式 `*.example.org` 后缀。默认兼容已有 ChatGPT/OpenAI 订阅；自定义名单会替换默认值。接收器需支持 challenge 和签名消息。没有兼容回调的助手可持续使用 MCP pull。无人值守定时、静默会话及手机提醒取决于各平台账号的实际能力。
 - 本地 stdio 可运行 `python -m stockinsight.desktop_mcp serve --personal`，用 `STOCKINSIGHT_DATA_DIR`、`STOCKINSIGHT_DESK_PORT` 指向同一服务。OpenAI Secure MCP Tunnel 可在 `MCP_EXTRA_HEADERS` 与 `MCP_DISCOVERY_EXTRA_HEADERS` 注入 `X-StockInsight-Key: env:STOCKINSIGHT_TUNNEL_AUTH`，该值仅配置在隧道客户端。
+
+## 按研究任务取外部材料
+
+Worker 取得 `task_id` 和 `lease` 后调用 `list_research_tools`，可按 `query` 本地筛选。每页至多 6 项，有 `next_after` 时用作下页的 `after`。用所选工具的 `name` 作为 `capture_public` 的 `provider`，必要时传所列 `reference`。采集前先 `plan_research`。主助手用 `request_followup` 续案，新 Worker 可用 `list_evidence(query="purchase commitments")` 在该版冻结原文中找附注，再用 `read_evidence` 取得引文。旧版 `sec`、`sec_revenue`、`sec_operating_income` 调用继续可用。
+
+| 能力 | 配置与覆盖 |
+| --- | --- |
+| `sec_filing`、`sec_quarterly` | 沿用仅发送给 SEC 的 `STOCKINSIGHT_SEC_CONTACT`，用于公平访问联系，无需注册。原件限近期 submissions 中有接受时刻、能确认 CIK 与表单的 10-Q/10-K，单件上限 25 MB。季度指标仅覆盖合并 USD 的收入与营业利润。 [SEC 接口与使用条件](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) |
+| `crossref_work` | 匿名查询问题中明确出现的 DOI；多个 DOI 时选其中一个。只发送标识，论文出版日期保留原精度，当前元数据版本以本地收到时刻开始可用。 [Crossref 免费池与限额](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/) |
+| `wealthfolio` | 单独运行 `uv sync --locked --extra fiscal`，设置 `WEALTHFOLIO_MCP_URL` 和服务所需的 `WEALTHFOLIO_TOKEN`。私有入口为 `python -m stockinsight portfolio wealthfolio --help`。指定已核实的报价源和调整口径，连接指向 HTTPS 或本机回环服务。 |
+
+公共采集每个提供方同时保留一个请求序列，两次启动至少间隔 2 秒。进程中断后占用最长保留 120 秒。上游 429 或 503 按 `Retry-After` 退避，缺失时等 60 秒。`status=gap` 返回覆盖、配置、网络或配额原因，有 `retry_at` 时在该时刻后重试。其他提供方和既有证据可继续使用。
 
 ## Cloudflare Tunnel 与 Access
 

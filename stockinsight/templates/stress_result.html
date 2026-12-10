@@ -1,0 +1,10 @@
+{% set model = job.result.preflight.projection %}
+<details open><summary>同一笔 {{ model.capital }} 美元沿途能否持有</summary>
+<div class="scroll"><table><thead><tr><th>价格路径</th><th>方案</th><th>初始敞口</th><th>保费</th><th>首个资金缺口</th><th>期末净值</th></tr></thead><tbody>
+{% for path,strategies in model.paths.items() %}{% for name,s in strategies.items() %}
+<tr><td>{{ {'gradual':'缓跌','gap':'跳空','recovery':'先跌后涨'}[path] }}</td>
+<td>{{ {'leveraged':'原杠杆','reduced':'降低杠杆','cash':'保留现金','protective_put':'买入保护性看跌'}[name] }}</td>
+<td>{{ s.initial_exposure }}%</td><td>{{ s.premium }}</td>
+<td>{{ '第 ' ~ s.first_shortfall_day ~ ' 天 · $' ~ s.days[-1].shortfall if s.first_shortfall_day is not none else '未触及' }}</td>
+<td>{{ s.terminal_equity or '缺口后未知' }}</td></tr>{% endfor %}{% endfor %}
+</tbody></table></div>{% for item in model.limitations %}<p class="dim">{{ item }}</p>{% endfor %}</details>

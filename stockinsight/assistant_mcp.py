@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import agent_tasks, assistant_events, config, portfolio_xray, preferences, routing, monitor_stream, portfolio, research, universe
+from . import agent_tasks, assistant_events, config, portfolio_xray, preferences, reviews, routing, monitor_stream, portfolio, research, universe
 from .db import connect, now
 
 
@@ -25,7 +25,7 @@ def _health(db):
         AND (t.state='ready' OR (t.state='leased' AND t.lease_until<=?)) ORDER BY j.created_at LIMIT 100""", (now(),now()))
     return {"sources": [{k: s[k] for k in ("source_id","coverage","last_success","next_due","watermark","provider_delay","replaying")}
                         for s in desk["sources"]], "worker":desk["worker"],
-            "latency":desk["latency"], "gaps": desk["gaps"], "pending": [dict(r) for r in jobs], **status}
+            "source_packs":desk["source_packs"], "latency":desk["latency"], "gaps": desk["gaps"], "pending": [dict(r) for r in jobs], **status}
 
 
 def _watchlist(db):
@@ -52,10 +52,12 @@ def _tools():
         "read_case": (research.case, ("case_id",), "Read a public research case, cited editions and pending work."),
         "request_followup": (research.follow_up, ("case_id", "question", "request_key"), "Request a follow-up using an idempotency key."),
         "claim_research": (research.claim, ("job_id", "worker_key"), "Claim or resume a job using a private per-job worker key."),
-        "list_evidence": (research.sources, ("job_id", "worker_key"), "List original evidence within the case cutoff."),
+        "list_evidence": (research.sources, ("job_id", "worker_key", "query"), "List frozen evidence. An optional literal query searches local passages and returns matching excerpts."),
         "read_evidence": (research.read, ("job_id", "worker_key", "passage_id"), "Read a frozen, cited source passage."),
         "compare_financials": (research.compare, ("job_id", "worker_key", "current", "baseline"), "Compare two frozen financial observations in code."),
-        "capture_public": (research.capture_public, ("job_id", "worker_key", "provider"), "Acquire an eligible named public source for later research."),
+        "list_research_tools": (research.list_research_tools, ("job_id", "worker_key", "query", "after"),
+                                "Discover eligible public sources. Optionally filter by name or coverage; pass next_after as after for another page."),
+        "capture_public": (research.capture_public, ("job_id", "worker_key", "provider", "reference"), "Capture a source from list_research_tools for a follow-up. Select its name and optional reference."),
         "close_research_gap": (research.close_gap, ("job_id", "worker_key", "reason", "next_check"),
                                "Close a frozen assignment that contains no citable passage; record the evidence gap and next check."),
         "accept_research": (research.accept, ("job_id", "worker_key", "passage_ids", "calculation_ids", "hypothesis", "alternative", "next_check"),
@@ -88,13 +90,18 @@ def _agent_tools(scope):
     }
 
 
-def _schema(fields):
+OPTIONAL_ARGUMENTS = {"ask_research": {"instrument_id", "issuer_cik", "claim_type"}, "capture_public": {"reference"},
+                      "list_evidence": {"query"}, "list_research_tools": {"query", "after"}}
+
+
+def _schema(fields, optional=()):
     kinds = {key: ({"type": "array", "items": {"type": "string"}, "maxItems": 32}
                    if key in ("passage_ids", "calculation_ids") else {"type": "string"}) for key in fields}
-    for key in ("result","changes","plan"):
+    for key in ("result","changes","plan","condition"):
         if key in kinds:
             kinds[key] = {"type":"object"}
-    return {"type": "object", "properties": kinds, "required": list(fields), "additionalProperties": False}
+    return {"type": "object", "properties": kinds, "required": [k for k in fields if k not in optional],
+            "additionalProperties": False}
 
 
 def rpc(db, method, params, *, portfolio_access=False, role="combined"):
@@ -119,15 +126,20 @@ def rpc(db, method, params, *, portfolio_access=False, role="combined"):
             raise ValueError("Event is unavailable to this role.")
         return assistant_events.subscription(db, params, remove=method == "events/unsubscribe")
     tools = _tools()
-    background = {"claim_research","list_evidence","read_evidence","compare_financials","capture_public",
+    background = {"claim_research","list_evidence","read_evidence","compare_financials","capture_public","list_research_tools",
                   "close_research_gap","accept_research"}
     if role=="worker":
         tools = {k:v for k,v in tools.items() if k in background or k=="monitor_health"}
     else:
-        tools.update(list_reports=(routing.inbox,("after",),"Pull main reports after a decimal cursor, starting at 0."),
+        tools.update(ask_research=(research.ask,("question","request_key","instrument_id","issuer_cik","claim_type"),
+                                   "Commission a public research question, optionally bound to a verified listing or issuer."),
+                     confirm_review=(reviews.confirm,("job_id","condition"),"Only on explicit user confirmation, monitor the accepted edition until its deadline. This requests research only."),
+                     stop_review=(reviews.stop,("job_id","reason"),"Stop an origin edition's review condition and record why."),
+                     calibrate_review=(reviews.calibrate,("job_id","outcome","reason"),"Assess a completed review run by its trigger job ID: useful, false_alarm, inconclusive or invalidated."),
+                     list_reports=(routing.inbox,("after",),"Pull main reports after a decimal cursor, starting at 0."),
                      read_report_page=(routing.report,("ident","offset"),"Read additional digest or catch-up findings with next_offset."),
                      get_focus=(preferences.profile,(),"Read focus topics, priorities and category preferences."),
-                     update_focus=(preferences.update_profile,("changes",),"Update focus profile fields, including category tier overrides."))
+                     update_focus=(preferences.update_profile,("changes",),"Update the focus fields the user wants to change. Regions, topics and risk concerns select monitoring packs. Use monitor_health to inspect reasons and gaps."))
     if role=="main":
         tools = {k:v for k,v in tools.items() if k not in background}
     else:
@@ -141,8 +153,16 @@ def rpc(db, method, params, *, portfolio_access=False, role="combined"):
         for name, (_, keys, desc) in tools.items():
             if name in {"claim_research","close_research_gap","accept_research"}:
                 continue
-            keys = tuple({"job_id":"task_id","worker_key":"lease"}.get(k,k) for k in keys)
-            items.append({"name":name,"description":desc,"inputSchema":_schema(keys)})
+            if "worker_key" in keys:
+                keys = tuple({"job_id":"task_id","worker_key":"lease"}.get(k,k) for k in keys)
+            schema = _schema(keys, OPTIONAL_ARGUMENTS.get(name, ()))
+            if name == "update_focus":
+                schema["properties"]["changes"] = preferences.Profile.model_json_schema()
+            if name == "confirm_review":
+                schema["properties"]["condition"] = reviews.Condition.model_json_schema()
+            if name == "ask_research":
+                schema["properties"]["claim_type"]["enum"] = list(research.harness.REQUIRES)
+            items.append({"name":name,"description":desc,"inputSchema":schema})
         if portfolio_access:
             items.append(portfolio.tool_spec())
         return {"tools": items}
@@ -163,13 +183,14 @@ def rpc(db, method, params, *, portfolio_access=False, role="combined"):
             if "worker_key" in keys and "task_id" in args and "lease" in args and not ({"job_id","worker_key"} & args.keys()):
                 args = dict(args)
                 args["job_id"],args["worker_key"] = args.pop("task_id"),args.pop("lease")
-            if args.keys() != set(keys):
+            required = set(keys) - OPTIONAL_ARGUMENTS.get(name, set())
+            if not required <= args.keys() <= set(keys):
                 raise ValueError("Invalid tool arguments.")
             for key, value in args.items():
                 if key in ("calculation_ids", "passage_ids"):
                     if not isinstance(value, list) or len(value) > 32 or any(not isinstance(v, str) or len(v) > 256 for v in value):
                         raise ValueError("Invalid reference list.")
-                elif key in ("changes","result","plan"):
+                elif key in ("changes","result","plan","condition"):
                     if not isinstance(value,dict):
                         raise ValueError("Expected a JSON object.")
                 elif not isinstance(value, str) or len(value) > 4096:

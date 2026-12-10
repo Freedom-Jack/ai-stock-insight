@@ -9,6 +9,7 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from . import monitor_feeds as feeds
+from .monitor_catalog import us_listing
 from .agent_tasks import shift
 from .db import instant, now
 
@@ -28,7 +29,7 @@ def configured(listings=()):
     if FINNHUB.id in sources:
         sources[MERGERS.id] = MERGERS
         for row in listings:
-            if row.get("ticker") and row.get("currency")=="USD" and row.get("resolution_status") in ("resolved","identified_listing"):
+            if us_listing(row):
                 source = company(row["ticker"])
                 sources[source.id] = source
     return sources
@@ -151,8 +152,7 @@ def halt_history(source,state,at):
 
 def latest_trades(db):
     from .universe import active_instruments
-    symbols = sorted({r["ticker"] for r in active_instruments(db) if r.get("ticker") and r.get("currency")=="USD"
-                      and r.get("resolution_status") in ("resolved","identified_listing")})
+    symbols = sorted({r["ticker"] for r in active_instruments(db) if us_listing(r)})
     trades = []
     for pos in range(0,len(symbols),100):
         group = symbols[pos:pos+100]

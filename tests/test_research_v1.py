@@ -198,7 +198,7 @@ class Research(unittest.TestCase):
         packet = {
             "cik": 1,
             "taxonomy": "us-gaap",
-            "tag": evidence.SEC_TAG,
+            "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
             "units": {
                 "USD": [
                     {

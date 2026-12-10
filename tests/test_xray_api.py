@@ -48,6 +48,19 @@ class XrayAndApiTests(unittest.TestCase):
             return caller.post("/mcp",headers=headers,json={"jsonrpc":"2.0","id":1,"method":"tools/call",
                            "params":{"name":name,"arguments":args}}).json()["result"]
 
+    def test_focus_explains_pending_packs_and_gaps_across_surfaces(self):
+        focus = {"regions":["欧洲","加拿大"], "topics":[], "risks":[], "digest_interval_minutes":120}
+        self.assertEqual(self.client.post("/api/v1/focus", json=focus).json()["regions"], focus["regions"])
+        api = self.client.get("/api/v1/monitor/health").json()
+        pack, = api["source_packs"]
+        self.assertEqual((pack["sources"], pack["healthy_count"]), (["ecb_press"], 0))
+        self.assertIn("region:CA", [g["source_id"] for g in api["gaps"]])
+        main = self.rpc("monitor_health", {}, "main")
+        self.assertEqual(json.loads(main["content"][0]["text"])["source_packs"], api["source_packs"])
+        page = self.client.get("/status").text
+        for value in ("ecb_press", "关注地区 EU", "CA 尚无本地市场信源包"):
+            self.assertIn(value, page)
+
     def test_browser_cookie_unlocks_only_portfolio_paths(self):
         c = self.client
         self.assertEqual(c.post("/portfolio/unlock",data={"csrf":"form","key":"vault"}).status_code,200)

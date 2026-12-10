@@ -9,9 +9,20 @@ from .db import now, write
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     topics: list[str] = Field(default_factory=lambda: ["AI", "semiconductors", "compute infrastructure", "policy"],max_length=64)
+    regions: list[str] = Field(default_factory=lambda: ["US", "GLOBAL"], max_length=32)
+    risks: list[str] = Field(default_factory=list, max_length=32)
+    digest_interval_minutes: int | None = Field(default=None, ge=1, le=10080)
     muted_categories: list[str] = Field(default_factory=list,max_length=64)
     priority_symbols: list[str] = Field(default_factory=list,max_length=128)
     tier_overrides: dict[str,int] = Field(default_factory=dict,max_length=64)
+
+    @field_validator("regions", "risks")
+    @classmethod
+    def scope_terms(cls, values):
+        terms = [s.strip() for s in values]
+        if any(not term or len(term) > 100 for term in terms):
+            raise ValueError("Supply short, non-empty focus terms.")
+        return list(dict.fromkeys(terms))
 
     @field_validator("tier_overrides")
     @classmethod
