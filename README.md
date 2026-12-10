@@ -4,6 +4,8 @@ Stock Insight 是面向个人投资者、服务于美股选股和择时的持续
 
 重要变化先由个人 AI 助手提醒，需要比较数据、核查证据或查看组合风险时再打开 Web 工作台。[产品与核心设计](docs/PRODUCT.md)
 
+[投资想法待验证队列](docs/RESEARCH_QUEUE.md) 收录从历史讨论中留下的具体问题、出处和验证思路。
+
 ## 启动
 
 从仓库根目录运行。需要 Python 3.11 以上版本和 uv，Linux、macOS、Windows 共用同一入口。

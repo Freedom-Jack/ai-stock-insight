@@ -51,6 +51,7 @@
 ### 研究问题（Research）
 
 研究可从事件、随手想法或独立问题开始。用户可以只给目标。助手先查关键前提，区分事实、推断和偏好，再选与期限、风险和收益来源相符的方法。
+用户提出、准备以后验证的具体例子记入[投资想法待验证队列](RESEARCH_QUEUE.md)，开题时从原问题和当时的证据出发。
 长期分散投资看敞口和成本，基本面投资比较经营前景与价格隐含预期，事件研究比较披露与事前预期，系统化策略检验可重复的规则。几条路径可以组合。
 
 **研究的共同要求是结论有相称的证据。** 用户可以带着尚不成熟的办法开始。助手保留用户的目标，纠正可核实的错误前提，指出从事实到投资判断还缺哪一步。事实查询可以直接作答，投资假设则须系统检验。[引导式研究的依据与例子](https://github.com/Freedom-Jack/ai-stock-insight/blob/a5dd18ac51d54fe6a43e2cb898ec5ad5a444514c/docs/stock-insight-guided-research-2026-11-26/stock-insight-guided-research-2026-11-26/design/GUIDED_RESEARCH_POLICY.md)
