@@ -99,15 +99,17 @@ class HostTests(unittest.TestCase):
                 patch.object(self.host,"stop", side_effect=lambda: sequence.append("stop")), \
                 patch.object(host.subprocess,"run",side_effect=lambda *a,**kw: sequence.append("checkpoint")):
             self.host.update()
-            self.assertEqual(sequence, ["stop", "checkpoint", new])
+            self.assertEqual(sequence, ["checkpoint", "stop", new])
             self.assertEqual(host.Host(self.args).state["current"], new)
             self.assertEqual(self.host.state["previous"], self.old)
 
-    def test_failed_checkpoint_restarts_prior_release(self):
-        with patch.object(self.host,"start") as start, patch.object(host.subprocess,"run",side_effect=OSError):
+    def test_failed_checkpoint_does_not_stop_prior_release(self):
+        with patch.object(self.host,"start") as start, patch.object(self.host,"stop") as stop, \
+                patch.object(host.subprocess,"run",side_effect=OSError):
             with self.assertRaises(OSError):
                 self.host.activate("unused")
-            start.assert_called_once_with(self.old)
+            stop.assert_not_called()
+            start.assert_not_called()
             self.assertEqual(self.host.state["current"], self.old)
 
     def test_cached_boot_precedes_network_and_honors_exit(self):

@@ -136,17 +136,14 @@ class Host:
         if self.done.is_set() or self.child is not None and self.child.poll() is not None:
             # The supervisor propagates the exit code, including a normal tray exit.
             return
-        self.stop()
-        try:
-            app = self.slot(old or name)
-            subprocess.run([interpreter(app), "-EsB", "-m", "stockinsight", "checkpoint"],
-                           cwd=app, env=self.env, check=True, timeout=300, **HIDDEN)
-        except Exception:
-            if old and not self.done.is_set():
-                self.start(old)
-            raise
-        if self.done.is_set():
+        # SQLite's online backup keeps the current scheduler available even on
+        # slow disks. A failed backup must not interrupt an otherwise healthy app.
+        app = self.slot(old or name)
+        subprocess.run([interpreter(app), "-EsB", "-m", "stockinsight", "checkpoint"],
+                       cwd=app, env=self.env, check=True, timeout=1800, **HIDDEN)
+        if self.done.is_set() or self.child is not None and self.child.poll() is not None:
             return
+        self.stop()
         try:
             self.start(name)
             self.save("current", current=name, previous=old, staged=None, blocked=None)
