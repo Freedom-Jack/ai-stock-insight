@@ -12,6 +12,9 @@ from typing import Callable, Protocol
 from .db import instant, now, uid, write
 
 
+FAST_FIRST_REPORT_SECONDS = 90
+
+
 def shift(stamp, seconds):
     return instant((datetime.fromisoformat(stamp) + timedelta(seconds=seconds)).isoformat())
 
@@ -29,6 +32,30 @@ def batch_budget():
         return max(0,min(12,int(os.getenv("STOCKINSIGHT_BATCH_CLAIMS_PER_HOUR") or 12)))
     except ValueError:
         return 0  # An invalid ordinary-news budget must not interrupt fast claims or source-only delivery.
+
+
+def remaining(db, scope, lane, stamp):
+    """Budget for the trailing hour, including retries. A read must not prune claims."""
+    budget = 60 if lane == "fast" else batch_budget() if (scope, lane) == ("public", "batch") else 12
+    used = db.execute("""SELECT count(*) FROM agent_claims WHERE scope=? AND lane=?
+                         AND claimed_at>? AND claimed_at<=?""",
+                      (scope, lane, shift(stamp,-3600), stamp)).fetchone()[0]
+    return max(0, budget - used)
+
+
+# Push and pull must agree about delayed retries, abandoned leases and exhausted attempts.
+_READY = """FROM agent_tasks WHERE scope=? AND lane=? AND ready_at<=? AND deadline>? AND attempts<3
+            AND (state='ready' OR (state='leased' AND lease_until<=?))"""
+
+
+def wake_ready(db, lane, stamp):
+    """Only research jobs have their own initial callback. A news review shares their budget, not that callback."""
+    row = db.execute("""SELECT attempts,coalesce(lease_until,ready_at) AS available_at """ + _READY +
+                     """ AND (kind!='research' OR attempts>0 OR ready_at<=?)
+                     ORDER BY available_at DESC,rowid DESC LIMIT 1""",
+                     ("public",lane,stamp,stamp,stamp,shift(stamp,-300))).fetchone()
+    if row and remaining(db,"public",lane,stamp):
+        return row
 
 
 class Executor(Protocol):
@@ -59,16 +86,16 @@ def _claim(db, scope, *, at=None, only_lane=None, task_id=None, token=None):
     with nullcontext() if db.in_transaction else write(db):
         db.execute("DELETE FROM agent_claims WHERE claimed_at<=?", (shift(stamp,-3600),))
         # Separate budgets prevent a flood of general news from consuming hard-event capacity.
-        for lane, budget in (("fast",60), ("research",12), ("batch",batch_budget() if scope=="public" else 12)):
+        for lane in ("fast", "research", "batch"):
             if only_lane and only_lane != lane:
                 continue
-            count = db.execute("SELECT count(*) FROM agent_claims WHERE scope=? AND lane=?", (scope,lane)).fetchone()[0]
-            if count >= budget:
+            if not remaining(db,scope,lane,stamp):
                 continue
-            row = db.execute("""SELECT * FROM agent_tasks WHERE scope=? AND lane=? AND ready_at<=?
-                     AND deadline>? AND attempts<3 AND (state='ready' OR (state='leased' AND lease_until<=?))
+            # A first assessment takes precedence over supplementing an earlier source alert.
+            row = db.execute("SELECT id,kind,deadline " + _READY + """
                      AND (? IS NULL OR id=?)
-                     ORDER BY created_at,rowid LIMIT 1""", (scope,lane,stamp,stamp,stamp,task_id,task_id)).fetchone()
+                     ORDER BY (lane='fast' AND created_at>?) DESC,created_at,rowid LIMIT 1""",
+                     (scope,lane,stamp,stamp,stamp,task_id,task_id,shift(stamp,-FAST_FIRST_REPORT_SECONDS))).fetchone()
             if row:
                 token = token or secrets.token_urlsafe(32)
                 until = min(shift(stamp,900 if lane=="research" else 180), row["deadline"])
@@ -147,4 +174,5 @@ def expire(db, stamp, fallback):
              (deadline<=? OR (attempts>=3 AND (state='ready' OR lease_until<=?)))
              ORDER BY lane='fast' DESC,deadline LIMIT 64""", (stamp,stamp)).fetchall():
         fallback(db,row,json.loads(row["context"]),stamp)
-        db.execute("UPDATE agent_tasks SET state='expired',lease=NULL,lease_until=NULL WHERE id=?", (row["id"],))
+        db.execute("UPDATE agent_tasks SET state='expired',expired_at=?,lease=NULL,lease_until=NULL WHERE id=?",
+                   (stamp,row["id"]))

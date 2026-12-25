@@ -9,6 +9,23 @@ from stockinsight import db, evidence, monitor_feeds as feeds, monitor_stream as
 
 
 class MonitorPipelineTests(unittest.TestCase):
+    def test_historical_and_live_halt_share_identity_without_inventing_publication_time(self):
+        source = feeds.Source("halts", "https://example.org/halts", "halt", 60)
+        raw = b"""<rss xmlns:t="urn:trade"><channel><title>Exchange</title>
+        <item><title>Halt</title><pubDate>Fri, 11 Dec 2026 05:00:00 GMT</pubDate>
+        <t:IssueSymbol>ABC</t:IssueSymbol><t:HaltDate>12/11/2026</t:HaltDate>
+        <t:HaltTime>09:30:31          .783</t:HaltTime>
+        <t:ResumptionDate>12/11/2026</t:ResumptionDate>
+        <t:ResumptionTradeTime>09:35:31</t:ResumptionTradeTime></item></channel></rss>"""
+        item, = feeds.parse(source, raw)
+        live, = feeds.parse(source, raw.replace(b"          .783", b""))
+        self.assertEqual(item["external_id"], live["external_id"])
+        self.assertEqual(item["occurred_at"], db.instant("2026-12-11T14:35:31Z"))
+        self.assertIsNone(item["published_at"])
+        self.assertEqual(item["publication_date"], "2026-12-11")
+        with self.assertRaises(ValueError):
+            feeds.parse(source, raw.replace(b".783", b".not-a-time"))
+
     def setUp(self):
         self.enterContext(patch.dict(os.environ, STOCKINSIGHT_SEC_CONTACT="test@example.org"))
         self.conn = self.enterContext(closing(db.connect(":memory:")))

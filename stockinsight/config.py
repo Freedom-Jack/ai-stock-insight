@@ -5,11 +5,49 @@ import re
 import secrets
 import stat
 import tempfile
+from ipaddress import ip_address
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 _ENV = {"web": "STOCKINSIGHT_WEB_PASSWORD", "mcp": "STOCKINSIGHT_MCP_KEY",
         "portfolio": "STOCKINSIGHT_PORTFOLIO_KEY"}
+
+
+def web_origin():
+    """Use only the configured HTTPS authority, never a request header or the MCP tunnel."""
+    origin = os.getenv("STOCKINSIGHT_WEB_ORIGIN")
+    if not origin:
+        return None
+    url = urlsplit(origin)
+    if (not url.hostname or origin != "https://" + url.netloc or url.port == 0
+            or not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]{1,5})?",url.netloc)):
+        raise ValueError("Set STOCKINSIGHT_WEB_ORIGIN to one HTTPS origin.")
+    # Browsers lowercase hosts and omit the default HTTPS port.
+    host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+    return "https://" + host + (f":{url.port}" if url.port not in (None,443) else "")
+
+
+def report_origin():
+    """An origin suitable for a cross-device link. Reachability still needs a device check."""
+    try:
+        origin = web_origin()
+    except ValueError:
+        return None  # Invalid link configuration must not block an MCP report read.
+    if not origin:
+        return None
+    host = urlsplit(origin).hostname.rstrip(".")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        # Exclude local aliases and non-canonical browser interpretations of numeric addresses.
+        if "." not in host or "localhost" in host.split(".") or not host.split(".")[-1].isalpha():
+            return None
+    else:
+        address = getattr(address,"ipv4_mapped",None) or address
+        if address.is_loopback or address.is_unspecified or address.is_link_local:
+            return None
+    return origin
 
 
 def data_dir():
@@ -17,7 +55,17 @@ def data_dir():
     if configured:
         return Path(configured).expanduser()
     if os.name == "nt":
-        return Path(os.environ["LOCALAPPDATA"]) / "StockInsight" / "v1"
+        legacy = Path(os.environ["LOCALAPPDATA"]) / "StockInsight" / "v1"
+        base = os.environ.get("DEV_DATA_ROOT")
+        if not base:
+            return legacy
+        root = Path(base).expanduser()
+        if not root.is_absolute() or not root.is_dir():
+            raise ValueError("DEV_DATA_ROOT must be an available absolute directory.")
+        folder = root / "projects" / "ai-stock-insight" / "v1"
+        if folder != legacy and (legacy / "research.sqlite3").exists():
+            raise ValueError("Existing Stock Insight workspace detected. Migrate it or select STOCKINSIGHT_DATA_DIR explicitly.")
+        return folder
     return Path(os.getenv("XDG_STATE_HOME") or (Path.home() / ".local" / "state")) / "stockinsight" / "v1"
 
 

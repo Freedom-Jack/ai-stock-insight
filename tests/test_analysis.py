@@ -33,6 +33,12 @@ class AnalysisPipelineTests(unittest.TestCase):
 
     def results(self,items,category,tier):
         return dict(members=[x["member"] for x in items],tier=tier,category=category,headline="Equipment order change",
+                    push=dict(reason="context" if tier==3 else "judgment",
+                              wait_cost="Order window closes before the next digest." if tier==1 else None,
+                              deadline=agent_tasks.shift(self.stamp,60) if tier==1 else None),
+                    investment=dict(fact="设备订单调整。",refs=[items[0]["passages"][0]["id"]],
+                                    premise="是否提前交货",support="direct",change="open",
+                                    alternative="数量可能不变。",trigger="核对下一季订单。"),
                     transmission="Orders bring forward optical component demand.",affected=["OPT"],
                     bullish="Component volume could rise.",bearish="Expedited orders can reduce margins.",
                     uncertainty="Customer volumes are undisclosed.",next_check="Check next quarter's bookings.",
@@ -96,6 +102,54 @@ class AnalysisPipelineTests(unittest.TestCase):
         self.assertEqual((len(grouped["sources"]),grouped["outside_watchlist"]),(2,["OPT"]))
         self.assertEqual([r[0] for r in self.conn.execute("SELECT tier FROM event_versions ORDER BY rowid")],[2,2,3,1])
 
+    def test_report_excerpts_are_cited_and_frozen_across_surfaces(self):
+        self.articles(2)
+        self.tick(300)
+        job = self.rpc("claim_task")
+        lease = {k:job[k] for k in ("task_id","lease")}
+        ctx = self.rpc("task_context",**lease)
+        original, other = ctx["items"]
+        first = self.results([original],"industry",1) | {
+            "why_it_matters":"A decision is due today.", "affected_groups":["component makers"]}
+        second = self.results([other],"market",3)
+        self.rpc("submit_task",**lease,result={"findings":[first,second]})
+        alert, = self.rpc("list_reports",role="main")["items"]
+        report = self.rpc("get_alert",role="main",alert_id=alert["alert_id"])
+        self.assertEqual(report["cutoff"],ctx["cutoff"])
+        self.assertEqual(report["affected_groups"],first["affected_groups"])
+        source, = report["sources"]
+        excerpt, = source["excerpts"]
+        self.assertEqual((excerpt["id"],excerpt["text"]),(first["passage_ids"][0],"Source passage 0"))
+        # Even a stray reference in a historical body cannot expand access to another member.
+        source["passage_ids"].extend(second["passage_ids"])
+        report["passage_ids"].extend(second["passage_ids"])
+        routing._cited_excerpts(self.conn,report,brief=False)
+        self.assertEqual(source["excerpts"],[excerpt])
+        self.assertEqual(source["passage_ids"],first["passage_ids"])
+        report["cutoff"] = agent_tasks.shift(original["received_at"],-1)
+        routing._cited_excerpts(self.conn,report,brief=False)
+        self.assertEqual(source["excerpts"],[])
+        self.assertEqual(source["passage_ids"],[])
+
+    def test_intake_separates_baseline_archive_pending_batch_and_budget(self):
+        source = monitor_feeds.SOURCES["edgar_form4"]
+        with db.write(self.conn):
+            for n in range(2):
+                item = dict(external_id=str(n),title="Ownership",text="Filing",form="4")
+                monitor_stream.record(self.conn,source,item,b"filing",self.stamp,[],baseline=n==0)
+        self.articles(1)
+        with patch.object(monitor_stream,"now",side_effect=lambda:self.stamp):
+            desk = monitor_stream.coverage(self.conn)
+            intake = desk["intake"]
+            self.assertEqual((intake["total"],intake["baseline"],intake["archive"],intake["batch"]),(3,1,1,1))
+            self.assertEqual(intake["archive_reasons"],{"unscoped_ownership":1})
+            self.assertEqual(intake["not_queued"],{"batch":1})
+            self.assertEqual([g["lane"] for g in desk["latency"]["groups"]],["batch"])
+            self.tick(300)
+            with patch.dict(os.environ,STOCKINSIGHT_BATCH_CLAIMS_PER_HOUR="0"):
+                row, = monitor_stream.coverage(self.conn)["worker_activity"]["ready"]
+                self.assertEqual((row["tasks"],row["unclaimed"],row["remaining"]),(1,1,0))
+
     def test_lease_reclaim_retry_limits_and_private_scope(self):
         with db.write(self.conn):
             task = agent_tasks.enqueue(self.conn,"example",{},scope="public",lane="batch",stamp=self.stamp,ttl=900)
@@ -117,6 +171,26 @@ class AnalysisPipelineTests(unittest.TestCase):
             for i in range(13):
                 agent_tasks.enqueue(self.conn,"test",{},scope="portfolio",lane="batch",stamp=self.stamp,ttl=900)
         self.assertEqual(sum(bool(agent_tasks.claim(self.conn,"portfolio")) for _ in range(13)),12)
+
+    def test_first_success_recovers_only_dated_releases_since_monitoring_started(self):
+        source = monitor_feeds.Source("official","https://example.com/rss","macro",60)
+        start = self.stamp
+        def fetch(_,state):
+            if state["failures"] < 2:
+                raise ValueError("Public feed HTTP 403.")
+            items = [dict(title=key,text=key,external_id=key,
+                          published_at=agent_tasks.shift(start,offset) if offset else None)
+                     for key,offset in (("before",-60),("missed",30),("fresh",590),("undated",None))]
+            return dict(status=200,raw=b"releases",items=items,received_at=self.stamp)
+        with patch.object(monitor_stream,"_sources",return_value=({source.id:source},[])),patch("stockinsight.watch_sources.sources",return_value=[]):
+            for offset in (0,60,600,660):
+                self.stamp = agent_tasks.shift(start,offset)
+                monitor_stream.tick(self.conn,at=self.stamp,fetch=fetch)
+        rows = self.conn.execute("SELECT external_id,admission_reason,recovery IS NOT NULL FROM event_versions ORDER BY external_id")
+        self.assertEqual([tuple(r) for r in rows],[("before","baseline",0),("fresh","official_event",0),
+                                                   ("missed","catch_up_official",1),("undated","baseline",0)])
+        self.assertEqual(self.conn.execute("SELECT start_at,end_at FROM feed_gaps").fetchone()[:],
+                         (start,agent_tasks.shift(start,600)))
 
     def test_source_recovery_merges_old_items_and_preserves_fresh_hard_event(self):
         source = monitor_feeds.Source("official","https://example.com/rss","issuer",60,"0000000012")
@@ -142,6 +216,7 @@ class AnalysisPipelineTests(unittest.TestCase):
         messages = [routing.report(self.conn,m["alert_id"]) for m in routing.inbox(self.conn)["items"]]
         self.assertEqual([m["kind"] for m in messages],["analysis","catch_up"])
         self.assertEqual(len(messages[-1]["items"]),2)
+        self.assertEqual(len(workbench.feed(self.conn,"analysis",tier=2)["items"]),2)
 
     def test_real_adapter_page_cursor_and_checkpoint(self):
         source = market_feeds.ALPACA
@@ -217,6 +292,9 @@ class AnalysisPipelineTests(unittest.TestCase):
                                     fetch=lambda *_: (_ for _ in ()).throw(TimeoutError()))
         self.assertEqual(len(routing.inbox(self.conn)["items"]),1)
         self.assertEqual(self.conn.execute("SELECT failures FROM feed_state").fetchone()[0],5)
+        notice = routing.report(self.conn,routing.inbox(self.conn)["items"][0]["alert_id"])
+        self.assertIn("连续 3 次失败 · TimeoutError · 本轮尚未成功采集",notice["detail"])
+        self.assertIn(agent_tasks.shift(self.stamp,7200+240),notice["detail"])
 
     def test_general_admission_copy_backpressure_and_fast_reservation(self):
         general = monitor_feeds.SOURCES["bbc_world"]
@@ -262,6 +340,18 @@ class AnalysisPipelineTests(unittest.TestCase):
         self.assertEqual(group["awaiting_delivery"],2)
         self.assertEqual(group["stages"]["decision_to_delivery"]["samples"],0)
         digest = routing.inbox(self.conn)["items"][0]["alert_id"]
+        self.conn.execute("INSERT INTO subscriptions VALUES('client','alert.qualified','ref','2100',?)",(self.stamp,))
+        self.conn.execute("INSERT INTO deliveries VALUES(?,'client','accepted',1,?,?)",(digest,self.stamp,self.stamp))
+        accepted, = routing.latency(self.conn,self.stamp)["groups"]
+        self.assertEqual(accepted["stages"]["decision_to_callback"]["samples"],2)
+        self.assertEqual((accepted["within_target"],accepted["awaiting_delivery"]),(0,2))
+        with patch.object(assistant_mcp,"now",return_value=self.stamp):
+            entry, = self.rpc("get_alert",role="main",alert_id=digest)["items"]
+        self.assertEqual(entry["cutoff"],ctx["cutoff"])
+        self.assertEqual(entry["sources"][0]["excerpts"][0]["text"],"a")
+        summary, = routing.latency(self.conn,self.stamp)["groups"]
+        self.assertEqual(summary["stages"]["decision_to_main_fetch"]["samples"],2)
+        self.assertEqual(summary["awaiting_delivery"],2)
         self.tick(60)
         self.conn.execute("INSERT INTO delivery_receipts VALUES(?,?,?,?,?)",(digest,"main_dot","observed","seen",self.stamp))
         group, = routing.latency(self.conn,self.stamp)["groups"]

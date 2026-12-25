@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from stockinsight import db, universe, watch_sources
 
@@ -61,6 +62,51 @@ class Watchlists(unittest.TestCase):
             (item["id"], "issuer_unverified", None),
             (updated["id"], updated["resolution_status"], updated["cik"]),
         )
+
+    def test_bare_symbol_needs_confirmation_and_keeps_original_membership(self):
+        original = self.load("ticker\nACMEB")
+        with db.write(self.conn):
+            watch_sources._apply_directory(self.conn,[("ACME.B","NYSE","STK","Acme Class B")],"nasdaq")
+            watch_sources._apply_directory(self.conn,[("NYSE","ACME-B","0000000012","ACME Inc")],"sec")
+        row, = universe.active_instruments(self.conn)
+        self.assertEqual(row["resolution_status"],"provisional")
+        args = (self.conn,row["id"],original["id"])
+        choice, = universe.listing_choices(*args)
+        self.assertEqual(choice["ticker"],"ACME.B")
+        self.assertEqual(choice["cik"],"0000000012")
+        self.assertEqual(universe.listing_choices(*args,"Acme"),[choice])
+        with self.assertRaises(ValueError):
+            universe.confirm_listing(*args,dict(choice,cik="0000000013"))
+        with patch.dict("os.environ",{"STOCKINSIGHT_WATCHLIST_FILE":"auto","STOCKINSIGHT_WATCHLIST_NAME":"personal"}):
+            with self.assertRaises(ValueError):
+                universe.confirm_listing(*args,choice)
+        saved = universe.confirm_listing(*args,choice)
+        current, = universe.active_instruments(self.conn)
+        self.assertNotEqual(current["id"],row["id"])
+        self.assertEqual((current["ticker"],current["resolution_status"]),("ACME.B","resolved"))
+        self.assertNotEqual(original["id"],saved["id"])
+        self.assertEqual(universe.accepted_watchlist(self.conn,"personal",original["accepted_at"])["members"][0]["ticker"],"ACMEB")
+        with self.assertRaises(ValueError):
+            universe.confirm_listing(*args,choice)
+
+    def test_conflicting_class_symbols_and_duplicate_correction_do_not_merge(self):
+        original = self.load("ticker\nACMEB\nACME.B")
+        with db.write(self.conn):
+            watch_sources._apply_directory(self.conn,[("ACME.B","NYSE","STK","Acme Class B")],"nasdaq")
+            watch_sources._apply_directory(self.conn,[("NYSE","ACME-B","0000000012","ACME Inc")],"sec")
+        listed, = universe.watchlist(self.conn)["watchlists"]
+        bare,other = listed["members"]
+        args = (self.conn,bare["id"],listed["active_snapshot_id"])
+        choice, = universe.listing_choices(*args)
+        with self.assertRaises(ValueError):
+            universe.confirm_listing(*args,choice)
+        with db.write(self.conn):
+            watch_sources._apply_directory(self.conn,[("NYSE","ACME-B","0000000012","ACME Inc"),
+                 ("NYSE","ACME.B","0000000013","Another Inc")],"sec")
+        now, = universe.watchlist(self.conn)["watchlists"]
+        self.assertEqual(now["members"][1]["resolution_status"],"issuer_unverified")
+        self.assertFalse(universe.listing_choices(self.conn,bare["id"],now["active_snapshot_id"]))
+        self.assertNotEqual(original["id"],now["active_snapshot_id"])
 
     def test_read_only_ibkr_project_and_exact_contract(self):
         requests = []

@@ -1,0 +1,5 @@
+pyarrow>=26,<27
+winrt-Windows.Data.Xml.Dom>=4!10,<5!0
+winrt-Windows.Foundation>=4!10,<5!0
+winrt-Windows.Foundation.Collections>=4!10,<5!0
+winrt-Windows.UI.Notifications>=4!10,<5!0

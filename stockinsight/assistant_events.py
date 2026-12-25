@@ -21,6 +21,7 @@ from .db import instant, now, uid, write
 
 EVENTS = ("alert.qualified", "research.requested", "agent.requested")
 MAX_ATTEMPTS = 8
+INBOX_PAGE_SIZE = 25
 _subscription_lock = threading.Lock()
 
 class CallbackRejected(ValueError):
@@ -114,13 +115,45 @@ def enqueue(db, name, ident, data, created_at=None):
         raise ValueError("Enqueue within the originating transaction.")
     stamp = instant(created_at or now())
     raw = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    db.execute("INSERT OR IGNORE INTO outbox(id,name,payload,created_at) VALUES(?,?,?,?)", (ident, name, raw, stamp))
-    stored = db.execute("SELECT name,payload FROM outbox WHERE id=?", (ident,)).fetchone()
-    if tuple(stored) != (name, raw):
-        raise ValueError("Event ID already identifies another payload.")
+    inserted = db.execute("INSERT OR IGNORE INTO outbox(id,name,payload,created_at) VALUES(?,?,?,?)",
+                          (ident, name, raw, stamp))
+    if not inserted.rowcount:
+        stored = db.execute("SELECT name,payload FROM outbox WHERE id=?", (ident,)).fetchone()
+        if tuple(stored) != (name, raw):
+            raise ValueError("Event ID already identifies another payload.")
+        return
     db.execute("""INSERT OR IGNORE INTO deliveries(event_id,subscription_id,state,next_at)
         SELECT ?,id,'pending',? FROM subscriptions WHERE name=? AND expires>? AND destination<>''""",
         (ident, stamp, name, stamp))
+
+
+def _resume(db, name, sub, stamp):
+    """Recover a callback gap without reannouncing reports seen via pull or accepted elsewhere."""
+    ready = []
+    if name == "agent.requested":
+        from . import routing
+        # A worker callback accepted by a lapsed subscription is no longer a wake route.
+        ready = [lane for lane in ("fast","batch","research") if routing.wake_ready(db,lane,stamp)]
+    params = dict(name=name,sub=sub,stamp=stamp,ready=json.dumps(ready))
+    # Aggregate within each event's indexed callbacks, not across every accepted delivery.
+    delivered = """(SELECT count(*) FILTER (WHERE d.state='accepted')
+        FROM deliveries d JOIN subscriptions s ON s.id=d.subscription_id
+        WHERE d.event_id=o.id AND (o.name!='agent.requested' OR (s.expires>:stamp AND s.destination<>''))) > 0
+        OR (o.name='alert.qualified' AND EXISTS (SELECT 1 FROM delivery_receipts r WHERE r.event_id=o.id
+            AND r.surface IN ('main_assistant','main_dot') AND r.outcome='observed'))"""
+    # A previous lease may have expired with pending retries. Preserve their attempt budgets
+    # unless the report was delivered during the gap, in which case retire those retries.
+    db.execute(f"""UPDATE deliveries SET state='retired' WHERE subscription_id=:sub
+        AND (state='pending' OR (state='sending' AND next_at<=:stamp))
+        AND EXISTS (SELECT 1 FROM outbox o WHERE o.id=deliveries.event_id AND ({delivered}))""", params)
+    db.execute(f"""INSERT INTO deliveries(event_id,subscription_id,state,next_at)
+        SELECT id,:sub,'pending',:stamp FROM outbox o WHERE name=:name AND active=1 AND NOT ({delivered})
+        AND (:name!='agent.requested' OR json_extract(o.payload,'$.lane') IN (SELECT value FROM json_each(:ready)))
+        ON CONFLICT(event_id,subscription_id) DO UPDATE SET
+            state='pending',attempts=0,next_at=excluded.next_at,accepted_at=NULL
+        WHERE deliveries.state='retired' AND (:name != 'research.requested' OR
+            deliveries.event_id IN (SELECT id FROM research_jobs WHERE state='pending'))""",
+        params)
 
 
 def subscription(db, params, *, remove=False):
@@ -139,7 +172,10 @@ def subscription(db, params, *, remove=False):
         oldref = saved["destination"] if saved else None
         if remove:
             with write(db):
-                db.execute("UPDATE subscriptions SET expires=?,destination='' WHERE id=?", (now(), sub))
+                stamp = now()
+                db.execute("UPDATE subscriptions SET expires=?,destination='' WHERE id=?", (stamp, sub))
+                if oldref:
+                    db.execute("INSERT INTO subscription_changes VALUES(?,?,'cancelled',?)",(name,stamp,stamp))
                 db.execute("UPDATE deliveries SET state='retired' WHERE subscription_id=? AND state IN ('pending','sending')", (sub,))
             if oldref:
                 config.remove_subscription(directory, oldref)
@@ -172,13 +208,12 @@ def subscription(db, params, *, remove=False):
                 db.execute("""INSERT INTO subscriptions VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                     destination=excluded.destination,expires=excluded.expires,verified_at=excluded.verified_at""",
                     (sub, name, ref, expires, verified))
-                # First subscription after an outage can claim undelivered backlog.
-                db.execute("""INSERT OR IGNORE INTO deliveries(event_id,subscription_id,state,next_at)
-                    SELECT id,?,'pending',? FROM outbox o WHERE name=? AND active AND NOT EXISTS(
-                        SELECT 1 FROM deliveries d WHERE d.event_id=o.id AND d.state='accepted')""", (sub, now(), name))
-                db.execute("""UPDATE deliveries SET state='pending',attempts=0,next_at=? WHERE subscription_id=?
-                    AND state='retired' AND event_id IN (SELECT id FROM outbox WHERE active AND name='research.requested')
-                    AND event_id IN (SELECT id FROM research_jobs WHERE state='pending')""", (now(),sub))
+                stamp = now()
+                renewal = oldref and saved["expires"]>stamp
+                operation = "renewed" if renewal else "resumed" if saved else "started"
+                db.execute("INSERT INTO subscription_changes VALUES(?,?,?,?)",(name,stamp,operation,expires))
+                if not renewal:
+                    _resume(db, name, sub, stamp)
         except BaseException:
             if ref != oldref:
                 config.remove_subscription(directory, ref)
@@ -197,16 +232,30 @@ def _send(stored, row):
            "cursor": None, "data": json.loads(row["payload"])})
 
 
+def _obsolete(db, row):
+    if row["name"] == "agent.requested":
+        from . import routing
+        return not routing.wake_ready(db,json.loads(row["payload"]).get("lane"),now())
+    if row["name"] == "alert.qualified":
+        return db.execute("""SELECT 1 FROM delivery_receipts WHERE event_id=? AND outcome='observed'
+                             AND surface IN ('main_assistant','main_dot')""",(row["event_id"],)).fetchone()
+    return False
+
+
 def tick(db):
     # Read the immutable secret under the rotation lock before releasing it for network I/O.
     with _subscription_lock, write(db):
-        row = db.execute("""SELECT d.*,s.destination,o.name,o.payload,o.created_at FROM deliveries d
-            JOIN outbox o ON o.id=d.event_id JOIN subscriptions s ON s.id=d.subscription_id
-            WHERE o.active AND s.expires>? AND s.destination<>'' AND d.next_at<=? AND d.state IN ('pending','sending')
-            ORDER BY d.next_at,d.rowid LIMIT 1""", (now(), now())).fetchone()
-        if not row:
-            return None
-        ident, sub = row["event_id"], row["subscription_id"]
+        while True:
+            row = db.execute("""SELECT d.*,s.destination,o.name,o.payload,o.created_at FROM deliveries d
+                JOIN outbox o ON o.id=d.event_id JOIN subscriptions s ON s.id=d.subscription_id
+                WHERE o.active AND s.expires>? AND s.destination<>'' AND d.next_at<=? AND d.state IN ('pending','sending')
+                ORDER BY d.next_at,d.rowid LIMIT 1""", (now(), now())).fetchone()
+            if not row:
+                return None
+            ident, sub = row["event_id"], row["subscription_id"]
+            if not _obsolete(db,row):
+                break
+            db.execute("UPDATE deliveries SET state='retired' WHERE event_id=? AND subscription_id=?", (ident,sub))
         attempts = row["attempts"] + 1
         if attempts > MAX_ATTEMPTS:
             db.execute("UPDATE deliveries SET state='failed' WHERE event_id=? AND subscription_id=?", (ident, sub))
@@ -231,6 +280,8 @@ def tick(db):
             if not db.execute("UPDATE subscriptions SET expires=? WHERE id=? AND destination=?",
                               (now(), sub, row["destination"])).rowcount:
                 state = "pending"
+        if state == "pending" and _obsolete(db,row):
+            state = "retired"
         db.execute("""UPDATE deliveries SET state=?,accepted_at=?,next_at=? WHERE event_id=? AND subscription_id=?
             AND state='sending' AND attempts=?""",
             (state, now() if state == "accepted" else None, _after(min(3600, 30 * 2 ** (attempts - 1))),
@@ -243,13 +294,181 @@ def record_receipt(db, event_id, surface, reference, outcome="observed"):
             or not isinstance(reference, str) or not 1 <= len(reference.strip()) <= 800):
         raise ValueError("Supply the observed surface, outcome and a reference.")
     with write(db):
+        event = db.execute("SELECT name FROM outbox WHERE id=?", (event_id,)).fetchone()
+        if not event or (surface != "scheduled_run" and event["name"] != "alert.qualified"):
+            raise ValueError("Choose a Main report for a chat or phone observation.")
         db.execute("""INSERT INTO delivery_receipts VALUES(?,?,?,?,?) ON CONFLICT(event_id,surface) DO UPDATE SET
             outcome=excluded.outcome,reference=excluded.reference,observed_at=excluded.observed_at
             WHERE delivery_receipts.outcome='not_received' AND excluded.outcome='observed'""",
-            (event_id, surface, outcome, reference, now()))
+            (event_id, surface, outcome, reference.strip(), now()))
+        if surface in ("main_assistant","main_dot") and outcome == "observed":
+            # Do not erase a callback response still in flight. Expired leases are checked in tick.
+            db.execute("UPDATE deliveries SET state='retired' WHERE event_id=? AND state='pending'",(event_id,))
 
 
-def status(db):
-    return {"subscriptions": db.execute("SELECT count(*) FROM subscriptions WHERE expires>? AND destination<>''", (now(),)).fetchone()[0],
-            "deliveries": [dict(r) for r in db.execute("SELECT * FROM deliveries ORDER BY rowid DESC LIMIT 100")],
-            "receipts": [dict(r) for r in db.execute("SELECT * FROM delivery_receipts ORDER BY observed_at DESC LIMIT 100")]}
+# One active Main envelope, even for a many-item digest.
+# Callback attempts, scheduled runs and lock-screen observations cannot prove chat display.
+MAIN_REPORTS = """
+    SELECT o.rowid AS cursor,o.id AS event_id,o.created_at,o.first_fetched_at,o.fully_fetched_at,coalesce(a.tier,v.tier) AS tier,
+           coalesce(a.kind,'legacy') AS kind,json_array_length(a.body,'$.report_ids') AS member_count,
+           coalesce(CASE WHEN a.kind IN ('digest','catch_up') THEN
+               (SELECT coalesce(json_extract(b.body,'$.brief.title'),json_extract(b.body,'$.headline')) FROM analysis_reports b
+                WHERE b.id=json_extract(a.body,'$.report_ids[0]')) END,
+               json_extract(a.body,'$.brief.title'),json_extract(a.body,'$.headline'),v.title) AS headline,
+           CASE WHEN 'observed' IN (m.outcome,dot.outcome) THEN 'observed'
+                ELSE coalesce(m.outcome,dot.outcome,'unknown') END AS main
+    FROM outbox o
+    LEFT JOIN analysis_reports a ON a.id=o.id
+    LEFT JOIN event_versions v ON a.id IS NULL AND v.alert_id=o.id
+    LEFT JOIN delivery_receipts m ON m.event_id=o.id AND m.surface='main_assistant'
+    LEFT JOIN delivery_receipts dot ON dot.event_id=o.id AND dot.surface='main_dot'
+    WHERE o.name='alert.qualified' AND o.active=1"""
+
+
+def track_read(db,ident,offset,report,stamp):
+    """Account for successful tool results by position, including out-of-order and overlapping pages."""
+    if not db.in_transaction:
+        raise ValueError("Record report reads in the MCP transaction.")
+    size = report.get("total",0)
+    if (offset<0 or offset>=max(1,size)) or not db.execute("""SELECT 1 FROM outbox
+            WHERE id=? AND name='alert.qualified' AND active AND fully_fetched_at IS NULL""",(ident,)).fetchone():
+        return
+    length = len(report.get("items",()))
+    complete = offset==0 and length==size
+    if size and not complete:
+        db.executemany("INSERT OR IGNORE INTO report_reads VALUES(?,?,?)",
+                       ((ident,pos,stamp) for pos in range(offset,offset+length)))
+        complete = db.execute("SELECT count(*) FROM report_reads WHERE event_id=?",(ident,)).fetchone()[0]==size
+    db.execute("""UPDATE outbox SET first_fetched_at=coalesce(first_fetched_at,?),fully_fetched_at=?
+                  WHERE id=?""",(stamp,stamp if complete else None,ident))
+
+
+def recent_delivery(db, stamp):
+    """Count actual Main envelopes issued in 24h. A digest can carry many editions."""
+    since = instant((datetime.fromisoformat(stamp)-timedelta(days=1)).isoformat())
+    grace = instant((datetime.fromisoformat(stamp)-timedelta(minutes=15)).isoformat())
+    rows = db.execute("""SELECT a.kind,a.tier,o.created_at,o.first_fetched_at,o.fully_fetched_at,
+        (SELECT min(d.accepted_at) FROM deliveries d WHERE d.event_id=o.id
+              AND d.accepted_at BETWEEN o.created_at AND :stamp) AS callback,
+        (SELECT max(r.outcome='observed') FROM delivery_receipts r WHERE r.event_id=o.id
+             AND r.surface IN ('main_dot','main_assistant') AND r.observed_at BETWEEN o.created_at AND :stamp) AS main,
+        (SELECT r.outcome='observed' FROM delivery_receipts r WHERE r.event_id=o.id
+             AND r.surface='phone_lock_screen' AND r.observed_at BETWEEN o.created_at AND :stamp) AS phone
+        FROM outbox o LEFT JOIN analysis_reports a ON a.id=o.id
+        WHERE o.name='alert.qualified' AND o.active AND o.created_at BETWEEN :since AND :stamp
+        ORDER BY o.created_at""",dict(since=since,stamp=stamp))
+    m = dict(reports=0,urgent=0,digests=0,accepted=0,fetched=0,complete=0,read_late=0,unread_after_grace=0,
+             main=0,phone=0,main_missed=0,phone_missed=0)
+    result = dict(start=since,as_of=stamp,market=m,health=0,catch_up=0,other=0)
+    for kind,tier,created,fetched,complete,accepted,main,phone in rows:
+        if kind not in ("analysis","research_review","digest"):
+            result[kind if kind in ("health","catch_up") else "other"] += 1
+            continue
+        m["reports"] += 1
+        m["urgent"] += tier==1
+        m["digests"] += kind=="digest"
+        m["accepted"] += accepted is not None
+        m["main"] += main==1
+        m["phone"] += phone==1
+        m["main_missed"] += main==0
+        m["phone_missed"] += phone==0
+        if fetched and created<=fetched<=stamp:
+            m["fetched"] += 1
+        if complete and created<=complete<=stamp:
+            m["complete"] += 1
+            m["read_late"] += (datetime.fromisoformat(complete)-datetime.fromisoformat(created)).total_seconds()>900
+        elif created<=grace and not main:
+            m["unread_after_grace"] += 1
+    waiting = db.execute("""SELECT count(*),min(due_at) FROM analysis_reports WHERE recovery IS NULL
+        AND tier=2 AND (delivered IS NULL OR delivered>?) AND due_at IS NOT NULL AND created_at<=?""",(stamp,stamp)).fetchone()
+    result.update(pending=waiting[0],due_at=waiting[1])
+    if m["main_missed"] or m["phone_missed"]:
+        reason = "有明确的未收到记录，核对主聊天与锁屏通知。"
+    elif m["unread_after_grace"]:
+        reason = "有报告超过 15 分钟未见完整读取，先在收件箱查看。"
+    elif m["reports"] and m["main"]==m["reports"]:
+        reason = "主聊天已确认看到本期全部投研提醒。"
+    elif m["reports"] and m["complete"]==m["reports"]:
+        reason = "已响应全部投研提醒的读取请求，主聊天显示仍待确认。"
+    elif m["fetched"]>m["complete"]:
+        reason = "有简报只取回部分条目，先在收件箱查看。"
+    elif m["reports"]:
+        reason = "投研提醒已进入收件箱，部分尚未见助手读取。"
+    elif waiting[0]:
+        reason = "有内容待汇入简报。" if waiting[1]>stamp else "简报已到期，尚未进入收件箱。"
+    else:
+        reason = "未生成新的投研提醒，需结合监控覆盖判断。"
+    return dict(result,reason=reason)
+
+
+def summary(db):
+    """Counts for health checks without report bodies, receipt references or callback details."""
+    counts = dict.fromkeys(EVENTS, 0)
+    states = dict.fromkeys(EVENTS, "absent")
+    renewal = dict(db.execute("""SELECT event_name,max(at) FROM subscription_changes
+        WHERE operation='renewed' GROUP BY event_name"""))
+    validity = {name:dict(expires_at=None,last_renewal=renewal.get(name)) for name in EVENTS}
+    stamp = now()
+    # Prefer any active callback, otherwise show the most recent lapse or removal.
+    for name, configured, expires in db.execute(
+            "SELECT name,destination<>'',expires FROM subscriptions ORDER BY expires"):
+        if configured and expires > stamp:
+            counts[name] += 1
+            states[name] = "active"
+            validity[name]["expires_at"] = expires
+        elif not counts[name]:
+            states[name] = "expired" if configured else "cancelled"
+    inbox = db.execute(f"""SELECT count(*) AS total,
+        count(*) FILTER (WHERE main!='observed') AS unconfirmed,
+        count(*) FILTER (WHERE main!='observed' AND tier=1) AS unconfirmed_t1,
+        count(*) FILTER (WHERE main!='observed' AND tier=1 AND kind='health') AS unconfirmed_t1_health,
+        count(*) FILTER (WHERE main!='observed' AND first_fetched_at IS NULL) AS unfetched,
+        min(created_at) FILTER (WHERE main!='observed') AS oldest_unconfirmed_at
+        FROM ({MAIN_REPORTS})""").fetchone()
+    return {"subscription_counts": counts, "subscription_states": states,
+            "subscription_validity": validity, "main_inbox": dict(inbox)}
+
+
+def _inbox_page(db, before, pending_only):
+    if before is not None and (not str(before).isdecimal() or not 0 < int(before) < 2**63):
+        raise ValueError("Invalid Main inbox cursor.")
+    limit = int(before)-1 if before is not None else 2**63-1
+    rows = db.execute(f"""SELECT i.*,min(d.accepted_at) FILTER (WHERE d.state='accepted') AS accepted_at,
+        CASE WHEN max(d.state='accepted') THEN 'accepted'
+             WHEN max(d.state='sending' AND s.id IS NOT NULL) THEN 'sending'
+             WHEN max(d.state='pending' AND s.id IS NOT NULL) THEN 'pending'
+             WHEN max(d.state='failed') THEN 'failed'
+             WHEN max(d.state IN ('pending','sending')) THEN 'expired'
+             WHEN max(d.state='retired') THEN 'retired'
+             ELSE 'pull_only' END AS push_state,
+        coalesce(p.outcome,'unknown') AS phone,coalesce(r.outcome,'unknown') AS scheduled
+        FROM (SELECT * FROM ({MAIN_REPORTS}) WHERE cursor<=? AND (NOT ? OR main!='observed')
+              ORDER BY cursor DESC LIMIT ?) i
+        LEFT JOIN deliveries d ON d.event_id=i.event_id
+        LEFT JOIN subscriptions s ON s.id=d.subscription_id AND s.expires>? AND s.destination<>''
+        LEFT JOIN delivery_receipts p ON p.event_id=i.event_id AND p.surface='phone_lock_screen'
+        LEFT JOIN delivery_receipts r ON r.event_id=i.event_id AND r.surface='scheduled_run'
+        GROUP BY i.cursor ORDER BY i.cursor DESC""", (limit, pending_only, INBOX_PAGE_SIZE+1, now())).fetchall()
+    items = [dict(row) for row in rows[:INBOX_PAGE_SIZE]]
+    next_before = str(items[-1]["cursor"]) if len(rows)>INBOX_PAGE_SIZE else None
+    for item in items:
+        item.pop("cursor")
+    return {"items": items, "next_before": next_before}
+
+
+def status(db, *, before=None, pending_only=False, health=None, summary_only=False):
+    if health is None:
+        health = summary(db)
+    counts = health["subscription_counts"]
+    inbox = dict(health["main_inbox"])
+    if not summary_only:
+        inbox.update(_inbox_page(db, before, pending_only))
+    return {"subscriptions": sum(counts.values()), "subscription_counts": counts,
+            "subscription_states": health["subscription_states"], "main_inbox": inbox,
+            "subscription_validity": health["subscription_validity"],
+            "deliveries": [dict(r) for r in db.execute("""SELECT d.*,
+                (o.active=1 AND s.expires>? AND s.destination<>'') AS active
+                FROM deliveries d JOIN outbox o ON o.id=d.event_id JOIN subscriptions s ON s.id=d.subscription_id
+                ORDER BY d.rowid DESC LIMIT 100""", (now(),))],
+            "receipts": [dict(r) for r in db.execute("""SELECT event_id,surface,outcome,observed_at
+                FROM delivery_receipts ORDER BY observed_at DESC LIMIT 100""")]}

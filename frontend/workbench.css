@@ -218,7 +218,6 @@ a {
 .card-title,
 .filterbar,
 .health-row,
-.hero-legend,
 .graph-pages {
   display: flex;
   gap: 9px;
@@ -385,12 +384,69 @@ form button {
   z-index: 1;
   min-width: 0;
 }
+.signal-hero.attention {
+  background: linear-gradient(115deg, #23251f, #142421 71%);
+  border-color: #5e5138;
+}
+.attention .kicker,
+.health-link {
+  color: #efc483;
+}
+.health-link {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.hero-copy .headline-btn {
+  margin-top: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.study-table {
+  overflow-x: auto;
+  margin: 10px 0;
+}
+.study-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.study-table td, .study-table th {
+  padding: 7px 6px;
+  font-size: 13px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--edge);
+}
+.study-table th { color: var(--muted); }
+.study-table :first-child:is(td,th) { text-align: left; }
+.accounts-table :is(td,th):first-child {
+  white-space: normal;
+  min-width: 4em;
+}
+@media (max-width: 500px) {
+  .accounts-table :is(table,tbody,tr,td) { display: block; }
+  .accounts-table thead { display: none; }
+  .accounts-table tr {
+    padding: 7px 0;
+    border-bottom: 1px solid var(--edge);
+  }
+  .accounts-table td { padding: 2px 0; border: 0; }
+  .accounts-table td:first-child { font-weight: 600; }
+  .accounts-table td[data-field] {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .accounts-table td[data-field]::before { content: attr(data-field); color: var(--muted); }
+}
 .kicker,
 .radar-caption,
 .tag,
 .time-col,
 .ticker,
-.period,
 .stat strong,
 .big-value,
 .matrix,
@@ -418,14 +474,6 @@ form button {
 .pip {
   box-shadow: 0 0 9px #9ff0c34f;
 }
-.period {
-  color: #a0bdb0;
-  border: 1px solid #41594f;
-  font-size: 9px;
-  letter-spacing: 0.05em;
-  border-radius: 4px;
-  padding: 0 4px;
-}
 .hero-copy h2 {
   font-size: clamp(22px, 2.35vw, 34px);
   margin: 15px 0 8px;
@@ -450,9 +498,43 @@ form button {
   color: #b6c8bd;
   line-height: 1.7;
 }
-.hero-legend {
-  gap: 8px;
-  margin-top: 21px;
+.hero-copy .next-signal {
+  margin-top: 5px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.next-signal b {
+  color: var(--mint);
+  margin-right: 4px;
+}
+.agenda, .scope-links {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.agenda {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid #abdcbf24;
+}
+.agenda a, .scope-links a {
+  width: fit-content;
+  max-width: 100%;
+  padding-block: 2px;
+}
+.hero-copy .brief-scope {
+  margin: 10px 0 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.brief-scope summary {
+  font-size: 12px;
+  color: #bccac1;
 }
 .radar-stage {
   height: 216px;
@@ -802,6 +884,45 @@ form button {
 .health .text-btn {
   margin-top: 9px;
 }
+.pipeline {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 14px;
+}
+.pipeline article {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pipeline .card-title { margin-bottom: 4px; }
+.pipeline strong { font-size: 17px; font-weight: 560; }
+.pipeline p, .inbox p, .inbox article .line + .line {
+  color: var(--muted);
+  font-size: 13px;
+}
+.pipeline a { padding-top: 9px; margin-top: auto; }
+.inbox article {
+  border-top: 1px solid var(--edge);
+  margin-top: 14px;
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+}
+.inbox .card-title a { padding: 3px 9px; border-radius: 7px; color: var(--muted); }
+.inbox .card-title a[aria-current] { background: var(--raised); color: var(--mint); }
+.inbox article .line + .line { margin-top: 7px; column-gap: 20px; }
+.inbox details { padding: 6px 0; margin: 2px 0; border: 0; }
+.inbox summary { font-size: 12px; color: var(--muted); }
+.delivery-link { display: block; }
+.delivery-link small { display: block; margin: 4px 0 8px; line-height: 1.6; }
+.delivery-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+  gap: 10px;
+  margin-block: 14px;
+}
+.delivery-stages > div { padding: 9px 12px; border-radius: 8px; background: var(--raised); }
+.delivery-stages strong { display: block; font-size: 19px; font-variant-numeric: tabular-nums; }
+#coverage, #inbox, #assistant { scroll-margin-top: 85px; }
 .health-detail {
   border-bottom: 1px solid var(--edge);
   padding-bottom: 10px;
@@ -1454,32 +1575,24 @@ dialog header h2 {
   }
   .signal-hero {
     min-height: 150px;
-    grid-template-columns: minmax(0, 1.25fr) minmax(113px, 0.8fr);
+    grid-template-columns: minmax(0, 1fr);
   }
   .hero-copy {
-    padding: 14px 0 14px 15px;
+    padding: 17px;
   }
   .hero-copy h2 {
     font-size: 21px;
     margin: 9px 0 5px;
   }
-  .hero-copy p {
-    font-size: 11px;
-  }
+  .hero-copy p { font-size: 13px; }
   .kicker {
     font-size: 8px;
     gap: 5px;
   }
-  .hero-legend {
-    margin-top: 10px;
-    gap: 4px;
-  }
-  .hero-legend .tag {
-    font-size: 9px;
-    padding: 1px 4px;
-  }
+  .agenda { gap: 3px; }
+  .agenda a, .brief-scope summary, .scope-links a { padding-block: 5px; }
   .radar-stage {
-    height: 153px;
+    display: none;
   }
   .radar {
     width: min(100%, 153px);

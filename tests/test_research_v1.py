@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from stockinsight import agent_tasks, assistant_mcp, db, evidence, research, universe
+from stockinsight import agent_tasks, assistant_mcp, db, evidence, research, research_harness, universe
 
 
 class Research(unittest.TestCase):
@@ -279,6 +279,68 @@ class Research(unittest.TestCase):
         self.assertFalse(finding["audit"]["return_signal_validated"])
         self.assertIn("cited_sample_denominator",finding["audit"]["missing"])
         self.assertEqual(rpc("claim_task"),{})
+
+    def test_amount_quotes_preserve_signs_and_accounting_parentheses(self):
+        def matches(quote, text):
+            return research_harness.FactCheck(verdict="supported", passage_id="p", quote=quote).matches(text)
+
+        for signed in ("-$4.30", "− $4.30", "($4.30)", "( $4.30 )", "(4.30)", "$-4.30", "−4.30"):
+            text = "Net income per share was " + signed
+            with self.subTest(signed=signed):
+                self.assertTrue(matches(signed, text))
+                for part in ("4.30", "$4.30", ".30", "30"):
+                    self.assertFalse(matches(part, text))
+                self.assertTrue(matches("4.30", text + " vs. $4.30"))
+
+    def test_fact_check_publishes_only_read_verbatim_excerpts_and_keeps_judgments(self):
+        def rpc(role, name, *, error=False, **args):
+            response = assistant_mcp.rpc(self.conn, "tools/call", {"name": name, "arguments": args}, role=role)
+            self.assertEqual(response["isError"], error, response["content"])
+            return None if error else json.loads(response["content"][0]["text"])
+
+        index = self.save("Index of filing attachments")
+        text = "The term is 20 years. The operator has a 130-year history. Its net result was -4.30 million."
+        primary = self.save(text)
+        job = rpc("main", "ask_research", question="What term did the parties agree?",
+                  request_key="term", claim_type="fact_check")
+        pulled = rpc("worker", "claim_task")
+        lease = {k: pulled[k] for k in ("task_id", "lease")}
+
+        def worker(name, **args):
+            return rpc("worker", name, **lease, **args)
+
+        before = worker("task_context")
+        self.assertIn("FactReview", before["result_schema"]["$defs"])
+        worker("plan_research", plan=dict(claim_type="fact_check", competing_explanation="An earlier draft differed.",
+                                          falsifier="The signed agreement specifies another term."))
+        self.assertEqual(before["result_schema"], worker("task_context")["result_schema"])
+        worker("read_evidence", passage_id=index)
+        notes = dict(alternative="The index omits the term.", next_check="Inspect later amendments.")
+        quote = "The term is 20 years."
+        row = dict(verdict="supported", passage_id=primary, quote=quote)
+        free = dict(passage_ids=[index], calculation_ids=[], hypothesis="The term is 30 years.", **notes)
+        worker("submit_task", result=free, error=True)
+        worker("submit_task", result=dict(checks=[row], **notes), error=True)
+        worker("read_evidence", passage_id=primary)
+        for change in ({"passage_id": index}, {"quote": "The term is 30 years."},
+                       {"quote": "30-year history"}, {"quote": "30 million"}, {"quote": "4.30 million"},
+                       {"statement": "The term is 30 years."}, {"verdict": "contradicted"}):
+            worker("submit_task", result=dict(checks=[row | change], **notes), error=True)
+
+        challenged = "The contract has a 30-year term."
+        checks = [row, row | {"verdict": "contradicted", "statement": challenged},
+                  row | {"verdict": "interpretation", "statement": "双方约定了二十年期限。"},
+                  row | {"verdict": "insufficient", "statement": "The plant has restarted."}]
+        payload = dict(checks=checks, **notes)
+        worker("submit_task", result=payload)
+        self.assertEqual(worker("submit_task", result=payload), {"state": "done"})
+        saved = rpc("main", "read_case", case_id=job["case_id"])["jobs"][0]["result"]
+        self.assertEqual(saved["fact_checks"], [row | {"statement": quote}, *checks[1:]])
+        self.assertEqual([p["id"] for p in saved["citations"]], [primary])
+        self.assertIn(quote, saved["hypothesis"])
+        self.assertIn("与原文冲突", saved["hypothesis"])
+        self.assertIn("证据不足", saved["hypothesis"])
+        self.assertNotIn(challenged, saved["hypothesis"])
 
     def test_citation_subset_can_lower_preflight_ceiling(self):
         quote = self.save("publisher interpretation")

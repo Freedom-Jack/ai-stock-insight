@@ -7,8 +7,8 @@
   <link rel="stylesheet" href="/assets/workbench.css">
   <script type="module" src="/assets/workbench.js"></script>
 </head>
-{% set areas = [('Monitor','/monitor','radar','Monitor'),('Watchlists','/watchlists','grid','Watchlist'),('Research','/research','notebook','Research & Notes'),('Portfolio','/portfolio','network','Portfolio X-Ray')] %}
-{% set titles = {'Monitor':'事件雷达','Watchlists':'自选矩阵','Research':'研究与笔记','Portfolio':'组合透视','Status':'运行状态'} %}
+{% set areas = [('Monitor','/monitor','radar','监控'),('Watchlists','/watchlists','grid','自选'),('Research','/research','notebook','研究'),('Portfolio','/portfolio','network','组合')] %}
+{% set titles = {'Monitor':'今日监控','Watchlists':'我的自选','Research':'研究与笔记','Portfolio':'组合透视','Status':'运行状态'} %}
 <body data-section="{{ section }}">
 <a class="skip" href="#main">跳至内容</a>
 <aside class="rail">
@@ -22,13 +22,17 @@
   <a class="status-nav" href="/status" {% if section=='Status' %}aria-current="page"{% endif %}><i data-icon="activity"></i><span>系统状态</span></a>
 </aside>
 <div class="workspace">
-<header class="topbar"><div class="crumb"><i data-icon="panel"></i><span>工作台</span><b>/</b><strong>{{ section }}</strong></div>
+<header class="topbar"><div class="crumb"><i data-icon="panel"></i><span>工作台</span><b>/</b><strong>{{ titles[section] }}</strong></div>
   <div class="tools"><time id="today"></time><button id="refresh" class="icon-btn" aria-label="刷新视图" title="刷新视图"><i data-icon="refresh"></i></button></div>
 </header>
 {% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
 {% macro keyfield() %}<input type="hidden" name="request_key" value="{{ request_key }}">{% endmacro %}
-{% macro sources(board) %}<h2>来源与覆盖缺口</h2><div class="scroll"><table><thead><tr><th>来源</th><th>状态</th><th>最近成功</th><th>说明</th></tr></thead><tbody>{% for row in board.sources %}<tr><td>{{ row.source_id }}</td><td>{{ row.coverage }}</td><td>{{ row.last_success or '尚无成功检查' }}</td><td>{{ row.detail or '—' }}</td></tr>{% else %}<tr><td colspan="4">等待首次采集</td></tr>{% endfor %}</tbody></table></div>{% endmacro %}
-{% macro deliveries(board) %}<h2>MCP 投递</h2><div class="scroll"><table><thead><tr><th>事件</th><th>订阅</th><th>状态</th><th>尝试次数</th><th>回调接收时间</th></tr></thead><tbody>{% for row in board.deliveries %}<tr><td>{{ row.event_id }}</td><td>{{ row.subscription_id }}</td><td>{{ row.state }}</td><td>{{ row.attempts }}</td><td>{{ row.accepted_at or '—' }}</td></tr>{% else %}<tr><td colspan="5">暂无外发记录</td></tr>{% endfor %}</tbody></table></div><h3>终端回执</h3>{% for r in board.receipts %}<p>{{ r.surface }} · {{ r.outcome }} · <code>{{ r.event_id }}</code> · {{ r.observed_at }}</p>{% else %}<p class="dim">尚未收到终端观察回执。</p>{% endfor %}{% endmacro %}
+{% macro sources(board) %}<h2>来源检查</h2><div class="scroll"><table><thead><tr><th>来源</th><th>状态</th><th>最近成功</th><th>下次检查</th><th>说明</th></tr></thead><tbody>
+{% for row in board.sources %}<tr><td title="{{ row.source_id }}">{{ row.label or row.source_id }}</td><td>{{ row.coverage }}{% if row.overdue %} · 检查逾期{% endif %}{% if row.failures %} · 连续失败 {{ row.failures }} 次{% endif %}</td>
+<td>{{ row.last_success or '尚无成功检查' }}</td><td>{{ row.next_due }}</td><td>{{ row.detail or '—' }}</td></tr>{% else %}<tr><td colspan="5">等待首次采集</td></tr>{% endfor %}</tbody></table></div>{% endmacro %}
+{% macro deliveries(board) %}<h2>MCP 投递</h2><div class="scroll"><table><thead><tr><th>事件</th><th>订阅</th><th>状态</th><th>尝试次数</th><th>回调接收时间</th></tr></thead><tbody>
+{% for row in board.deliveries %}<tr><td>{{ row.event_id }}</td><td>{{ row.subscription_id }}</td><td>{{ row.state }}{% if row.active == 0 and row.state in ('pending','sending') %} · 已停止调度{% endif %}</td><td>{{ row.attempts }}</td><td>{{ row.accepted_at or '—' }}</td></tr>{% else %}<tr><td colspan="5">暂无外发记录</td></tr>{% endfor %}</tbody></table></div>
+<h3>终端回执</h3>{% for r in board.receipts %}<p>{{ r.surface }} · {{ r.outcome }} · <code>{{ r.event_id }}</code> · {{ r.observed_at }}</p>{% else %}<p class="dim">尚未收到终端观察回执。</p>{% endfor %}{% endmacro %}
 {% macro ask_form(action, follow=false, passages=[]) %}<form method="post" action="{{ action }}">{{ token() }}{{ keyfield() }}
 <label>{{ '续问' if follow else '研究问题' }}<textarea name="question" required rows="2" maxlength="2000"></textarea></label>
 {% if passages %}<input type="hidden" name="passages" value="{{ passages|join(' ') }}">{% endif %}
@@ -47,7 +51,17 @@
 {% if case is defined %}<a href="/research">← 返回研究列表</a><h2>{{ case.question }}</h2><p class="dim">建案时间 {{ case.created_at }} · {{ case.id }}</p>
 {% for job in case.jobs %}<article id="{{ job.id }}"><h3>第 {{ job.ordinal }} 期 · {{ job.question }}</h3><p class="dim">{{ job.state }} · 信息截止 {{ job.cutoff }}</p>
 {% if job.result and job.result.conclusion_level %}<p>结论等级 · {{ {'exploratory':'探索性判断','candidate':'候选结论','scenario_only':'仅限假设情景','legacy_ungraded':'历史记录，未分级'}[job.result.conclusion_level] }}</p>{% endif %}
-{% if job.result %}{% if job.result.state=='gap' %}<h3>证据不足</h3><p>{{ job.result.reason }}</p>{% endif %}{% if job.result.hypothesis %}<p>{{ job.result.hypothesis }}</p>{% endif %}{% if job.result.alternative %}<p>其他解释 · {{ job.result.alternative }}</p>{% endif %}{% if job.result.next_check %}<p>下次核实 · {{ job.result.next_check }}</p>{% endif %}{% for calc in job.result.calculations %}<pre>{{ calc|tojson(indent=2) }}</pre>{% endfor %}
+{% if job.result %}{% if job.result.state=='gap' %}<h3>证据不足</h3><p>{{ job.result.reason }}</p>{% endif %}
+{% if job.result.fact_checks %}<section><h3>逐项事实核查</h3>
+{% for check in job.result.fact_checks %}<section class="fact">
+<div class="line"><span class="tag">{{ {'supported':'已核原文','contradicted':'原文相反','insufficient':'证据不足','interpretation':'助手解读'}[check.verdict] }}</span>{% if check.verdict in ('contradicted','insufficient') %}<small>核查对象</small>{% endif %}</div>
+{% if check.verdict!='supported' %}<p>{{ check.statement }}</p>{% endif %}
+{% if check.quote %}<blockquote>{% if check.verdict!='supported' %}<small>对照原文</small>{% endif %}<p>{{ check.quote }}</p></blockquote>{% endif %}
+{% if check.passage_id %}<a href="/research/evidence/{{ check.passage_id|urlencode }}?cutoff={{ job.cutoff|urlencode }}">核对冻结证据</a>{% endif %}
+</section>{% endfor %}</section>
+{% elif job.result.hypothesis %}{% if job.result.preflight and job.result.preflight.claim_type=='fact_check' %}<h4>历史判断 · 未逐项核查</h4>{% endif %}<p>{{ job.result.hypothesis }}</p>{% endif %}
+{% if job.result.alternative %}<p>其他解释 · {{ job.result.alternative }}</p>{% endif %}{% if job.result.next_check %}<p>下次核实 · {{ job.result.next_check }}</p>{% endif %}{% for calc in job.result.calculations %}<pre>{{ calc|tojson(indent=2) }}</pre>{% endfor %}
+{% if job.result.unverified_links %}<details><summary>另有 {{ job.result.unverified_links|length }} 条链接没有对应的冻结证据，仅供另查</summary>{% for url in job.result.unverified_links %}<p>{{ url }}</p>{% endfor %}</details>{% endif %}
 {% for ref in job.result.citations %}<blockquote>{{ ref.text }}<small><a href="/research/evidence/{{ ref.id }}?cutoff={{ job.cutoff|urlencode }}">{{ ref.title or ref.id }} · {{ ref.locator }}</a></small></blockquote>{% endfor %}
 {% if job.result.conclusion_level == 'scenario_only' %}{% include 'stress_result.html' %}{% endif %}
 <details><summary>完整研究结果</summary><pre>{{ job.result|tojson(indent=2) }}</pre></details>{% else %}<p>等待研究结论。</p>{% endif %}
@@ -80,21 +94,29 @@
 <details><summary>导入冻结快照 JSON</summary><form method="post" action="/portfolio/import">{{ token() }}<label>快照内容<textarea name="packet" required rows="6"></textarea></label><button>导入到私有组合</button></form></details>
 <h2>已保存报告</h2>{% for ref in reports %}<p><a href="/portfolio/reports/{{ ref }}">{{ ref[:16] }}</a></p>{% else %}<p>暂无报告。</p>{% endfor %}</details>{% endif %}
 {% elif section=='Status' %}
-<h2>关注范围与信源</h2>
+{% if board.main_inbox is defined %}{% include "assistant_status.html" %}
+{% else %}
+<p class="amber">当前服务尚未加载收件箱状态功能。</p>
+<dl><dt>调度器</dt><dd>{{ '运行中' if running else '未运行' }}</dd><dt>有效 MCP 订阅</dt><dd>{{ board.subscriptions }}</dd><dt>MCP 接入凭据</dt><dd>{{ '已配置' if mcp_ready else '未配置' }}</dd></dl>
+{% endif %}
+<h2 id="coverage">关注范围与信源</h2>
 <div class="scroll"><table><thead><tr><th>覆盖范围</th><th>启用依据</th><th>匹配来源</th><th>最近检查正常</th></tr></thead><tbody>
 {% for pack in board.source_packs %}<tr><td>{{ pack.label }}</td><td>{{ pack.reasons|join('、') }}</td><td>{{ pack.sources|join('、') or '待补源' }}</td><td>{{ pack.healthy_count }} / {{ pack.sources|length }}</td></tr>
 {% else %}<tr><td colspan="4">当前关注范围尚未匹配到信源</td></tr>{% endfor %}</tbody></table></div>
 {% if board.gaps %}<details><summary>覆盖缺口与断档（{{ board.gaps|length }}）</summary><ul>
-{% for gap in board.gaps %}<li>{{ gap.source_id }} · {{ gap.detail }}{% if gap.start_at %} · {{ gap.start_at }} 至 {{ gap.end_at }}{% endif %}</li>{% endfor %}
+{% for gap in board.gaps %}<li>{{ gap.label or gap.source_id }} · {{ gap.detail }}{% if gap.start_at %} · {{ gap.start_at }} 至 {{ gap.end_at }}{% endif %}</li>{% endfor %}
 </ul></details>{% endif %}
-<details><summary>监控延迟 · 最近 24 小时收件</summary>
-<p>每个数值为平均秒数，括号内为有时间记录的版本数。交付取首次回调接收或主助手观察回执。</p>
-<div class="scroll"><table><thead><tr><th>来源 / 车道 / Tier</th><th>公开到采集</th><th>采集到研判</th><th>研判到交付</th><th>逾时待确认</th></tr></thead><tbody>
+<details><summary>监控延迟 · 最近 24 小时进入研判的收件</summary>
+<p>每格为平均秒数及有效样本数，包含人工协助与补报。仅按主聊天实际观察计入送达。平台接受、读取与手机通知分别计时。</p>
+<div class="scroll"><table><thead><tr><th>来源 / 队列 / 级别</th><th>公开到采集</th><th>采集到领取</th><th>采集到首报或研判</th><th>到平台接受</th><th>到 Main 首次读取</th><th>到取全摘要</th><th>到主聊天观察</th><th>到手机通知</th><th>逾时待确认</th></tr></thead><tbody>
 {% for g in board.latency.groups %}<tr><td>{{ g.source }} / {{ g.lane }} / {{ g.tier or '—' }}</td>
-{% for k in ('publication_to_receipt','receipt_to_decision','decision_to_delivery') %}{% set m=g.stages[k] %}<td>{{ (m.mean_seconds|round(1)) if m.samples else '—' }} ({{ m.samples }})</td>{% endfor %}<td>{{ g.overdue_unconfirmed }}</td></tr>
-{% else %}<tr><td colspan="5">尚无收件</td></tr>{% endfor %}</tbody></table></div></details>
-<dl><dt>调度器</dt><dd>{{ '运行中' if running else '未运行' }}</dd><dt>有效 MCP 订阅</dt><dd>{{ board.subscriptions }}</dd><dt>MCP 接入凭据</dt><dd>{{ '已配置' if mcp_ready else '未配置' }}</dd></dl>{{ sources(board) }}{{ deliveries(board) }}
-{% if board.deliveries %}<details><summary>登记实际观察到的投递结果</summary><form method="post" action="/status/receipts">{{ token() }}<label>事件<select name="event_id">{% for r in board.deliveries|unique(attribute='event_id') %}<option>{{ r.event_id }}</option>{% endfor %}</select></label><div class="fieldrow"><label>观察位置<select name="surface"><option>main_dot</option><option>phone_lock_screen</option><option>scheduled_run</option></select></label><label>结果<select name="outcome"><option value="observed">已看到</option><option value="not_received">未收到</option></select></label></div><label>观察依据<input required name="reference" maxlength="800"></label><button>保存回执</button></form></details>{% endif %}<h2>备份与恢复</h2><form method="post" action="/status/backup">{{ token() }}<button>创建备份</button></form>
+{% for k in ('publication_to_receipt','receipt_to_first_claim','receipt_to_decision','decision_to_callback','decision_to_main_fetch','decision_to_main_complete','decision_to_main_observation','decision_to_phone_observation') %}{% set m=g.stages.get(k) %}<td>{{ (m.mean_seconds|round(1)) if m and m.samples else '—' }} ({{ m.samples if m else 0 }})</td>{% endfor %}<td>{{ g.overdue_unconfirmed }}</td></tr>
+{% else %}<tr><td colspan="10">暂无进入研判的收件，初始化与直接归档另计。</td></tr>{% endfor %}</tbody></table></div></details>
+<details><summary>回调记录与终端回执</summary>{{ deliveries(board) }}
+{% if board.deliveries %}<form method="post" action="/status/receipts">{{ token() }}<label>核对平台任务<select name="event_id">{% for r in board.deliveries|unique(attribute='event_id') %}<option>{{ r.event_id }}</option>{% endfor %}</select></label>
+<input type="hidden" name="surface" value="scheduled_run"><label>结果<select name="outcome"><option value="observed">已看到</option><option value="not_received">未收到</option></select></label><label>观察依据<input required name="reference" maxlength="800"></label><button>保存任务回执</button></form>{% endif %}</details>
+{{ sources(board) }}
+<h2>备份与恢复</h2><form method="post" action="/status/backup">{{ token() }}<button>创建备份</button></form>
 {% if restored %}<p>恢复副本目录为 <code>{{ restored }}</code>。</p>{% endif %}
 {% if snapshots %}<form method="post" action="/status/restore">{{ token() }}<label>选择已校验的备份<select name="snapshot">{% for name in snapshots %}<option>{{ name }}</option>{% endfor %}</select></label><button>恢复到新目录</button></form>{% endif %}
 {% endif %}

@@ -55,12 +55,16 @@ MACRO = ("macro", "monetary policy", "interest rates", "inflation", "宏观", "�
 PACKS = (
     Pack("us_macro", "美国货币政策、经济发布与日程", (
         Source("fed_monetary", "https://www.federalreserve.gov/feeds/press_monetary.xml", "macro", 60),
+        Source("fed_calendar", "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+               "calendar", 21600, policy=REVIEW, format="fomc"),
         Source("bls_latest", "https://www.bls.gov/feed/bls_latest.rss", "macro", 120),
+        Source("bls_series", "https://api.bls.gov/publicAPI/v1/timeseries/data/", "macro", 21600),
+        Source("nyfed_schedule", "https://www.newyorkfed.org/research/calendars", "calendar", 21600, policy=SCHEDULED),
         Source("bea_release", "https://apps.bea.gov/rss/rss.xml", "macro", 120),
         Source("bls_calendar", "https://www.bls.gov/schedule/news_release/bls.ics", "calendar", 21600, policy=SCHEDULED),
         Source("bea_calendar", "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics",
                "calendar", 21600, policy=SCHEDULED),
-    ), ("US", "GLOBAL"), MACRO, ("FOMC 会议日期暂无已接通的结构化日程。",)),
+    ), ("US", "GLOBAL"), MACRO),
     Pack("us_market", "美国停复牌、市场披露与新闻", (
         Source("nasdaq_halts", "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts", "halt", 60),
         Source("cnbc", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
@@ -72,6 +76,14 @@ PACKS = (
     Pack("trade_policy", "美国贸易政策与出口管制 · BIS / USTR", (
         Source("federal_register", FR_URL, "regulation", 600, policy=SCHEDULED),
     ), ("US",), TECH + TRADE),
+    Pack("us_executive", "美国白宫 · 签署公告、行政行动与说明", (
+        Source("wh_statements", "https://www.whitehouse.gov/briefings-statements/feed/",
+               "regulation", 300, policy=REVIEW, format="rss", rolling_feed=True),
+        Source("wh_actions", "https://www.whitehouse.gov/presidential-actions/feed/",
+               "regulation", 300, policy=REVIEW, format="rss", rolling_feed=True),
+        Source("wh_facts", "https://www.whitehouse.gov/fact-sheets/feed/",
+               "regulation", 600, policy=REVIEW, format="rss", rolling_feed=True),
+    ), ("US",), limitations=("白宫公告仅核对原文所述措施和日期，法律全文、例外及实际生效另查。",)),
     Pack("world_news", "全球综合新闻", (
         Source("bbc_world", "https://feeds.bbci.co.uk/news/world/rss.xml", "news", 90, general=True),
     ), ("GLOBAL",), general_discovery=True),
@@ -119,11 +131,17 @@ def us_listing(row):
 
 
 def issuer_source_ids(row, sources):
+    from . import funds, session_prices
+
     ids = []
     if row.get("cik") and "sec:" + row["cik"] in sources:
         ids.append("sec:" + row["cik"])
     if us_listing(row) and "finnhub_company:" + row["ticker"] in sources:
         ids.append("finnhub_company:" + row["ticker"])
+    if session_prices.eligible(row) and session_prices.enabled():
+        ids.append(session_prices.KEY)
+    if funds.eligible(row) and funds.enabled():
+        ids.extend([funds.DIRECTORY_KEY,funds.key(row)])
     return ids
 
 
@@ -190,6 +208,8 @@ def resolve(profile, listings, *, review_issuers=()):
             plan.gap("finnhub_general", "可选的 Finnhub 新闻未配置。")
     for row in listings:
         ticker = row.get("ticker") or row["id"]
+        if row.get("resolution_status") == "issuer_matched":
+            plan.gap("listing:" + row["id"], f"{ticker} 已核实发行人，证券类别待核，暂不匹配成交与停牌。")
         if row.get("cik") and not row.get("identity_conflict"):
             source = source_for_issuer(row["cik"])
             if contact:

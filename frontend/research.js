@@ -19,11 +19,15 @@ import {
   notice,
   states,
   icon,
+  jobLink,
 } from './ui.js';
+import { studyPanel, methodsPanel } from './studies.js';
 
 let selected = new URLSearchParams(location.search).get('instrument_id') || '';
+let requested = new URLSearchParams(location.search).get('job');
 const key = () => crypto.randomUUID();
 const levels = { exploratory: '探索性判断', candidate: '候选结论', scenario_only: '仅限假设情景', legacy_ungraded: '历史记录 · 未分级' };
+const verdicts = { supported: '已核原文', contradicted: '原文相反', insufficient: '证据不足', interpretation: '助手解读' };
 const safeguards = { frozen_passage:'冻结原文', primary_disclosure:'一级披露', timestamped_event:'事件公开时刻',
   actionable_prices:'可成交价格', benchmark_returns:'同期基准收益', historical_universe:'当时可选股票池',
   delisted_returns:'退市收益', as_reported_financials:'当时已披露的财务版本', costs:'交易成本',
@@ -34,14 +38,38 @@ function openJob(row) {
       job = c.jobs.find((j) => j.id === row.id),
       r = job.result;
     return group(
-      line(tag(levels[r?.conclusion_level] || states[job.state] || job.state, 'violet'), row.ticker && tag(row.ticker)),
+      line(tag(r?.evidence_job ? '已转入续查' : levels[r?.conclusion_level] || states[job.state] || job.state, 'violet'), row.ticker && tag(row.ticker)),
       h('h2.detail-title', job.question),
       h('small', '信息截止 ' + date(job.cutoff)),
-      facts('当时判断', r?.hypothesis || r?.reason || '等待研究结果。'),
+      job.reuse_job && jobLink(job.reuse_job, '查看复用的方法与来源 →'),
+      r?.evidence_job && jobLink(r.evidence_job, '查看取得原件后的新一期 →'),
+      r?.fact_checks?.length
+        ? h('section', h('h3', '逐项事实核查'), r.fact_checks.map((check) =>
+            h('section.fact',
+              line(tag(verdicts[check.verdict]), ['contradicted', 'insufficient'].includes(check.verdict) && h('small', '核查对象')),
+              check.verdict !== 'supported' && h('p', check.statement),
+              check.quote && h('blockquote',
+                check.verdict !== 'supported' && h('small', '对照原文'),
+                h('p', check.quote),
+              ),
+              check.passage_id && h('a', { href: '/research/evidence/' + encodeURIComponent(check.passage_id)
+                + '?cutoff=' + encodeURIComponent(job.cutoff) }, '核对冻结证据'),
+            )))
+        : facts(r?.preflight?.claim_type === 'fact_check' && r.hypothesis ? '历史判断 · 未逐项核查' : r?.evidence_job ? '取证记录' : '当时判断',
+            r?.hypothesis || r?.reason || '等待研究结果。'),
+      studyPanel(job),
       facts('其他解释与反证', r?.alternative),
+      r?.unverified_links?.length > 0 && h('details.amber', h('summary', '有 ' +
+        r.unverified_links.length + ' 条链接没有对应的冻结证据，仅供另查'),
+        r.unverified_links.map((url) => h('p', url))),
       facts('下一步验证', r?.next_check),
       facts('预先约定的证伪条件', r?.preflight?.falsifier),
       facts('尚缺的数据保障', r?.audit?.missing?.map((item) => safeguards[item] || item).join(' · ')),
+      r?.derived?.length > 0 && h('details',h('summary','复算比例和差额'),
+        r.derived.map((v) => group(h('p',v.label),
+          h('strong',v.unit === '%' ? v.baseline_pct + '% → ' + v.current_pct + '%（变化 ' + v.change_pp + ' 个百分点）' :
+            v.baseline_value + ' → ' + v.current_value + ' ' + v.unit),
+          h('small',v.baseline_period + ' → ' + v.current_period)))),
       (r?.calculations || []).map((calc) =>
         h(
           'section.fact',
@@ -62,13 +90,16 @@ function openJob(row) {
           calc.warnings?.map((s) => h('small', s)),
         ),
       ),
-      (r?.citations || []).map((ref) =>
+      r?.citations?.length > 0 && h('details', h('summary', '冻结原文 · ' + r.citations.length + ' 段'),
+        r.citations.map((ref) =>
         h(
           'details',
           h('summary', ref.title || ref.locator),
           h('blockquote', ref.text),
-          h('small', ref.locator + ' · ' + date(ref.received_at)),
-          sourceLink(ref.source_url, '原文'),
+          h('small', ref.locator + ' · ' + (ref.published_at ? '公开 ' + date(ref.published_at) + ' · ' : '') +
+            '收到 ' + date(ref.received_at)),
+          line(sourceLink(ref.source_url,ref.article_url ? '采集来源' : '原文'),
+            ref.article_url && sourceLink(ref.article_url, '查看发布页（正文可能更新）')),
           h(
             'p',
             h(
@@ -84,7 +115,7 @@ function openJob(row) {
             ),
           ),
         ),
-      ),
+      )),
       h('a.btn', { href: '/research/cases/' + encodeURIComponent(c.id) + '#'+encodeURIComponent(job.id) }, '查看跨期记录与复查条件 →'),
     );
   });
@@ -130,10 +161,11 @@ function ask(instruments, selectedId, reload) {
 }
 export async function research() {
   await paint($('#view'), async () => {
-    const [watch, allJobs, recentNotes] = await Promise.all([
+    const [watch, allJobs, recentNotes, methods] = await Promise.all([
       api('watchlists'),
       api('research/timeline'),
       api('memory'),
+      api('research/methods'),
     ]);
     const instruments = new Map(watch.watchlists.flatMap((g) => g.members.map((m) => [m.id, m])));
     for (const j of allJobs)
@@ -184,7 +216,7 @@ export async function research() {
             topic: j.ticker,
             title: j.question,
             caption: j.conclusion,
-            state: levels[j.conclusion_level] || states[j.state],
+            state: j.evidence_job ? '已转入续查' : levels[j.conclusion_level] || states[j.state],
             open: () => openJob(j),
           })),
           ...notes.map((n) => ({
@@ -255,12 +287,19 @@ export async function research() {
       await render();
     });
     actions(
+      ...(methods.length ? [btn('研究方法 · ' + methods.length, () => methodsPanel(methods), {icon:'layers'})] : []),
       btn('新建研究', () => ask(model, instruments.has(scope.value) ? scope.value : '', research), {
         cls: 'primary',
         icon: 'plus',
       }),
     );
     render();
+    if (requested) {
+      const job = allJobs.find((j) => j.id === requested);
+      requested = null;
+      if (job) openJob(job);
+      else notice('未找到对应的研究版本');
+    }
     return h(
       'div.research-grid',
       h(

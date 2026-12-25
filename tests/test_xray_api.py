@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from stockinsight import assistant_events, portfolio_xray, web
+from stockinsight import assistant_events, db, portfolio_xray, routing, web
 
 
 class XrayAndApiTests(unittest.TestCase):
@@ -47,6 +47,46 @@ class XrayAndApiTests(unittest.TestCase):
         with closing(TestClient(self.client.app,base_url="http://127.0.0.1:8765")) as caller:
             return caller.post("/mcp",headers=headers,json={"jsonrpc":"2.0","id":1,"method":"tools/call",
                            "params":{"name":name,"arguments":args}}).json()["result"]
+
+    def test_pull_status_separates_empty_calls_report_reads_and_observed_receipts(self):
+        def call(name, role, **args):
+            result = self.rpc(name,args,role)
+            self.assertFalse(result["isError"],result)
+            return json.loads(result["content"][0]["text"])
+
+        def health():
+            return self.client.get("/api/v1/monitor/health").json()
+
+        self.assertTrue(self.rpc("claim_task",{},"main")["isError"])
+        self.assertTrue(self.rpc("list_reports",{},"worker")["isError"])
+        self.assertTrue(self.rpc("get_alert",{"alert_id":"missing"},"main")["isError"])
+        self.assertEqual(health()["assistant_activity"],{})
+        self.assertEqual(call("claim_task","worker"),{})
+        self.assertEqual(call("list_reports","main")["items"],[])
+        with closing(db.connect(self.path)) as conn, db.write(conn):
+            routing.health_alert(conn,"test_feed",db.now())
+        report, = call("list_reports","main")["items"]
+        ident = report["alert_id"]
+        self.assertFalse(report["main_observed"])
+        self.assertIsNone(health()["assistant_activity"]["claim_task"]["last_nonempty_at"])
+        self.assertIsNone(health()["worker_activity"]["last_claim"])
+        page = self.client.get("/status?pending_only=1").text
+        for expected in (ident,"仅拉取","未见 MCP 读取","/status/receipts","test_feed","含采集故障 1 份"):
+            self.assertIn(expected,page)
+        self.client.get("/api/v1/monitor/reports/"+ident).raise_for_status()
+        self.assertEqual(health()["main_inbox"]["unfetched"],1)
+        call("get_alert","main",alert_id=ident)
+        self.assertEqual(health()["main_inbox"]["unfetched"],0)
+        form = dict(csrf="form",event_id=ident,surface="phone_lock_screen",outcome="observed",reference="private receipt")
+        self.assertEqual(self.client.post("/status/receipts?before=-1",data=form).status_code,422)
+        self.assertFalse(call("monitor_health","main")["receipts"])
+        self.client.post("/status/receipts",data=form).raise_for_status()
+        self.assertEqual(health()["main_inbox"]["unconfirmed_t1"],1)
+        self.client.post("/status/receipts?pending_only=1",data=form | {"surface":"main_assistant"}).raise_for_status()
+        self.assertEqual(health()["main_inbox"]["unconfirmed_t1"],0)
+        self.assertTrue(call("list_reports","main")["items"][0]["main_observed"])
+        self.assertEqual(call("list_reports","main",after=report["cursor"])["items"],[])
+        self.assertNotIn("private receipt",str(call("monitor_health","worker")))
 
     def test_focus_explains_pending_packs_and_gaps_across_surfaces(self):
         focus = {"regions":["欧洲","加拿大"], "topics":[], "risks":[], "digest_interval_minutes":120}

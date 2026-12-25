@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import db, evidence, monitor_catalog, monitor_stream, portfolio_xray, preferences, research, research_harness, routing, universe, workbench
+from . import continuity, db, evidence, judgments, monitor_catalog, monitor_stream, operating, portfolio_xray, preferences, research, research_harness, routing, universe, workbench
 
 
 class Input(BaseModel):
@@ -33,6 +33,7 @@ class Question(Input):
     cutoff: str | None = None
     request_key: str
     passage_ids: list[str] = Field(default_factory=list,max_length=32)
+    public_keywords: research.research_queries.Keywords = Field(default_factory=list)
 
 
 class Watchlist(Input):
@@ -46,6 +47,31 @@ class Watchlist(Input):
 class TierPreference(Input):
     category: str = Field(min_length=1,max_length=80)
     tier: int = Field(ge=1,le=3)
+
+
+class Listing(Input):
+    ticker: str = Field(min_length=1,max_length=16)
+    listing_exchange: str = Field(max_length=16)
+    security_type: Literal["ADR","STK","ETF"]
+    cik: str | None = Field(max_length=10)
+    name: str = Field(max_length=1024)
+    exchange_name: str = Field(max_length=1024)
+
+
+class WatchIntent(Input):
+    revision: int = Field(ge=0)
+    intent: judgments.Intent
+
+
+class Reuse(Input):
+    source_job: str
+    instrument_id: str
+    question: str
+    request_key: str
+
+
+class Feedback(Input):
+    outcome: Literal["useful","noise","duplicate","missed"]
 
 
 def routes(path,private_portfolio):
@@ -83,7 +109,24 @@ def routes(path,private_portfolio):
 
     @api.get("/monitor/reports/{report_id}")
     def report(report_id: str,offset: Annotated[int,Query(ge=0)]=0):
-        return use(routing.report,report_id,offset)
+        with closing(db.connect(path)) as conn:
+            item = routing.report(conn,report_id,offset)
+            row = conn.execute("""SELECT f.outcome FROM analysis_reports r
+                LEFT JOIN attention_feedback f ON f.report_id=r.id WHERE r.id=?
+                AND r.kind IN ('analysis','digest','research_review','catch_up')""",(report_id,)).fetchone()
+            if row:
+                item["feedback"] = row[0]
+            if verification := workbench.story_check(conn,item):
+                item["current_check"] = verification
+            return item
+
+    @api.post("/monitor/reports/{report_id}/verify")
+    def verify_report(report_id: str, extra: Annotated[str | None,Body(embed=True,max_length=128)]=None):
+        return use(workbench.verify_story,report_id,extra)
+
+    @api.post("/monitor/reports/{report_id}/feedback")
+    def feedback(report_id: str, item: Feedback):
+        return use(continuity.feedback, report_id, item.outcome)
 
     @api.get("/watchlists")
     def watchlists():
@@ -95,8 +138,28 @@ def routes(path,private_portfolio):
                     member["source_ids"] = monitor_catalog.issuer_source_ids(member, plan.sources)
             symbols = {m["ticker"] for w in lists["watchlists"] for m in w["members"]}
             trades = [dict(r) for r in conn.execute("SELECT * FROM latest_trades") if r["symbol"] in symbols]
-            return {**lists,"iex_trades":trades,"recent_signals":{
+            return {**lists,"iex_trades":trades,"coverage":judgments.following(conn),"recent_signals":{
                 k:v for k,v in workbench.watch_signals(conn).items() if k in symbols}}
+
+    @api.get("/watchlists/{instrument_id}/judgment")
+    def judgment(instrument_id: str):
+        return use(judgments.company,instrument_id)
+
+    @api.get("/watchlists/{instrument_id}/listings/{snapshot_id}")
+    def listings(instrument_id: str, snapshot_id: str, q: Annotated[str, Query(max_length=80)]=""):
+        return use(universe.listing_choices,instrument_id,snapshot_id,q)
+
+    @api.post("/watchlists/{instrument_id}/listings/{snapshot_id}")
+    def confirm_listing(instrument_id: str, snapshot_id: str, listing: Listing):
+        return use(universe.confirm_listing,instrument_id,snapshot_id,listing.model_dump())
+
+    @api.post("/watchlists/{instrument_id}/review")
+    def review_statement(instrument_id: str, document_id: Annotated[str,Body(embed=True,max_length=128)]):
+        return use(operating.investigate,instrument_id,document_id)
+
+    @api.post("/watchlists/{instrument_id}/intent")
+    def set_intent(instrument_id: str, item: WatchIntent):
+        return use(judgments.set_intent,instrument_id,item.revision,item.intent.model_dump())
 
     @api.post("/watchlists")
     def import_watchlist(item: Watchlist):
@@ -130,6 +193,14 @@ def routes(path,private_portfolio):
     @api.post("/research")
     def ask(item: Question):
         return use(research.ask,**item.model_dump())
+
+    @api.get("/research/methods")
+    def methods():
+        return use(research.methods)
+
+    @api.post("/research/reuse")
+    def reuse(item: Reuse):
+        return use(research.reuse_method,**item.model_dump())
 
     @api.get("/research/cases/{case_id}")
     def case(case_id: str):

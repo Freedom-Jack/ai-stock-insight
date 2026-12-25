@@ -4,3 +4,7 @@ __pycache__/
 .stockinsight/
 .stockinsight-demo/
 node_modules/
+*.log
+*.sqlite3
+*.sqlite3-*
+.env

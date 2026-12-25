@@ -57,6 +57,23 @@ class StorageTests(unittest.TestCase):
             self.assertIn("running scheduler", other.stderr)
         subprocess.run(argv, capture_output=True, check=True, timeout=15)
 
+    def test_setting_up_pull_does_not_upgrade_a_running_older_workspace(self):
+        from stockinsight.__main__ import main
+        previous = db.migrations()[:-1]
+        with patch.object(db,"migrations",return_value=previous), closing(db.connect(self.path)) as conn:
+            conn.execute("INSERT INTO outbox(id,name,payload,created_at) VALUES('queued','alert.qualified','{}',?)",
+                         (db.now(),))
+        with ownership.scheduler(self.path), patch.dict(os.environ,STOCKINSIGHT_MCP_KEY=""), patch("builtins.print"):
+            self.assertEqual(main(["--data-dir",str(self.path.parent),"key","mcp"]),0)
+            self.assertTrue(config.secret(self.path.parent,"mcp"))
+            with self.assertRaisesRegex(ValueError,"running scheduler"):
+                db.connect(self.path)
+            with closing(sqlite3.connect(self.path)) as conn:
+                self.assertEqual(db.schema_version(conn),len(previous))
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(db.schema_version(conn),len(previous)+1)
+            self.assertEqual(tuple(conn.execute("SELECT id,first_fetched_at FROM outbox").fetchone()),("queued",None))
+
     def test_v2_active_research_requeues_once_and_old_lease_loses_access(self):
         with patch.object(db,"migrations",return_value=db.migrations()[:2]), closing(db.connect(self.path)) as conn:
             stamp = db.now()

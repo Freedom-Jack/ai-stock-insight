@@ -24,10 +24,24 @@ def _bounded(value, name, size):
 
 
 def _blob(conn, digest):
+    if not re.fullmatch(r"[0-9a-f]{64}",digest):
+        raise ValueError("Invalid evidence digest.")
     database = conn.execute("PRAGMA database_list").fetchone()[2]
     if not database:
         raise ValueError("Full evidence requires a file-backed workspace.")
     return local_path(Path(database).parent / "documents" / digest)
+
+
+def original(conn,digest):
+    """Read a bounded body by a server-chosen digest, never by a caller-supplied path."""
+    try:
+        with _blob(conn,digest).open("rb") as file:
+            raw = file.read(25_000_001)
+    except OSError:
+        raise ValueError("Original evidence unavailable. Check the local archive.") from None
+    if len(raw)>25_000_000 or hashlib.sha256(raw).hexdigest()!=digest:
+        raise ValueError("Stored source checksum mismatch.")
+    return raw
 
 
 def _store_body(conn, digest, raw):
@@ -130,7 +144,7 @@ def capture(
             raise ValueError("Invalid document issuer CIK.")
         if instrument_id is not None:
             identity = conn.execute(
-                "SELECT cik FROM instruments WHERE id=? AND resolution_status='resolved'", (instrument_id,)
+                "SELECT cik FROM instruments WHERE id=? AND resolution_status IN ('resolved','issuer_matched')", (instrument_id,)
             ).fetchone()
             if identity and issuer_cik and identity[0] != issuer_cik:
                 raise ValueError("Document issuer conflicts with the assigned listing.")
@@ -352,6 +366,8 @@ def compare_current(current, baseline, kind):
     for key in ("metric", "basis", "currency", "duration", "share_basis"):
         if not actual.get(key) or actual[key] != other.get(key):
             raise ValueError(f"Incompatible financial {key}.")
+    if actual.get("tag") and other.get("tag") and actual["tag"]!=other["tag"]:
+        raise ValueError("Different reported financial concepts require a verified reconciliation.")
     scale_delta = 0
     if not actual.get("unit") or not other.get("unit"):
         raise ValueError("Incompatible financial unit.")

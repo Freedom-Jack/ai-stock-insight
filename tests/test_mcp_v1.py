@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import io
 import json
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 from starlette.requests import Request
 
-from stockinsight import assistant_events as events, assistant_mcp as mcp, config, db, research
+from stockinsight import assistant_events as events, assistant_mcp as mcp, config, db, desktop_mcp, research
 
 
 class EventTransportTests(unittest.TestCase):
@@ -54,6 +55,25 @@ class EventTransportTests(unittest.TestCase):
         self.assertEqual(events.status(self.conn)["subscriptions"], 0)
         self.assertFalse((self.folder / "secrets" / ref).exists())
 
+    def test_observed_renewals_are_distinct_from_a_resume_or_first_subscription(self):
+        def challenge(url, keys, sub, ident, body):
+            return json.dumps({"challenge":body["challenge"]}).encode()
+        def status():
+            return events.summary(self.conn)["subscription_validity"]["alert.qualified"]
+        with patch.object(events, "_post", side_effect=challenge):
+            result = events.subscription(self.conn,self.route)
+            self.assertEqual(status(),dict(expires_at=result["refreshBefore"],last_renewal=None))
+            events.subscription(self.conn,self.route)
+            confirmed = status()["last_renewal"]
+            self.assertIsNotNone(confirmed)
+            events.subscription(self.conn,self.route,remove=True)
+            self.assertIsNone(status()["expires_at"])
+            events.subscription(self.conn,self.route)
+            self.assertEqual(status()["last_renewal"],confirmed)
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT operation FROM subscription_changes ORDER BY rowid")],
+                         ["started","renewed","cancelled","resumed"])
+        self.assertNotIn("callback",json.dumps(status()))
+
     def test_challenge_wrong_and_real_signed_headers(self):
         with patch.object(events, "_post", return_value=b'{"challenge":"wrong"}'), self.assertRaises(ValueError):
             events.subscription(self.conn, self.route)
@@ -87,6 +107,25 @@ class EventTransportTests(unittest.TestCase):
             self.assertEqual(events.tick(self.conn), job["job_id"])
             self.assertIsNone(events.tick(self.conn))
             self.assertEqual(send.call_count, 1)
+
+    def test_explicit_stdio_worker_never_falls_back_to_main(self):
+        request = json.dumps({"jsonrpc":"2.0","method":"tools/list","id":1})
+        with patch("http.client.HTTPConnection") as transport, patch.dict(
+                "os.environ", STOCKINSIGHT_MCP_KEY="main",STOCKINSIGHT_WORKER_KEY=""):
+            out = io.StringIO()
+            desktop_mcp.serve(self.folder,8765,[request],out,worker=True)
+            transport.assert_not_called()
+            self.assertIn("error",json.loads(out.getvalue()))
+            response = transport.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"id":1,"result":{}}'
+            with patch.dict("os.environ",STOCKINSIGHT_WORKER_KEY="worker"):
+                for role in ("main","worker"):
+                    desktop_mcp.serve(self.folder,8765,[request],io.StringIO(),worker=role=="worker")
+                    self.assertEqual(transport.return_value.request.call_args.args[-1]["X-StockInsight-Key"],role)
+                    instructions = mcp.rpc(self.conn,"initialize",{},role=role)["instructions"]
+                    self.assertEqual("claim_task" in instructions,role=="worker")
+                    self.assertEqual("list_reports" in instructions,role=="main")
 
     def test_http_auth_tool_discovery_and_forced_private_call(self):
         def call(method, params, headers):

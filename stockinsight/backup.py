@@ -1,6 +1,7 @@
 """Consistent SQLite snapshots with their immutable evidence and private portfolio files."""
 
 import ctypes
+from datetime import UTC, datetime
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import db, portfolio
-from .config import local_path
+from .config import ensure_workspace, local_path
 
 
 DIGEST = re.compile("[a-f0-9]{64}")
@@ -176,3 +177,33 @@ def restore(backup_dir, new_directory):
         _sync(staging)
         _publish(staging, destination)
     return destination
+
+def checkpoint(source_db_path):
+    """Keep three verified development snapshots, separate from manual backups."""
+    source = local_path(source_db_path)
+    parent = ensure_workspace(source.parent.with_name(source.parent.name + "-checkpoints"))
+    stamp = datetime.now(UTC).strftime("auto-%Y%m%dT%H%M%S%fZ")
+    saved = create(source, parent / stamp)
+    snapshots = sorted((p for p in parent.iterdir()
+                        if re.fullmatch(r"auto-[0-9]{8}T[0-9]{12}Z", p.name)), reverse=True)
+    if len(snapshots) <= 3:
+        return saved
+    for folder in snapshots[:3]:
+        verify(folder)
+    for folder in snapshots[3:]:
+        if folder == saved:
+            continue
+        verify(folder)
+        # Remove only the exact manifest files. Never recursively discard unrelated content.
+        manifest = local_path(folder / "manifest.json")
+        names = set(json.loads(manifest.read_text(encoding="utf-8"))["files"]) | {"manifest.json"}
+        dirs = {p.as_posix() for name in names for p in Path(name).parents if p != Path(".")}
+        entries = [local_path(p) for p in folder.rglob("*")]
+        if {p.relative_to(folder).as_posix() for p in entries} != names | dirs:
+            continue
+        for name in names:
+            local_path(folder / name).unlink()
+        for name in sorted(dirs, key=lambda n: n.count("/"), reverse=True):
+            local_path(folder / name).rmdir()
+        folder.rmdir()
+    return saved

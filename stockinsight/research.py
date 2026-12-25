@@ -1,11 +1,12 @@
 """Research cases over a frozen view of public evidence, shared by the workbench and MCP."""
 
 import json
+import re
 import secrets
 from contextlib import nullcontext
 from pydantic import TypeAdapter
 
-from . import agent_tasks as tasks, evidence, external_tools, research_harness as harness, reviews, stress
+from . import agent_tasks as tasks, evidence, external_tools, research_harness as harness, research_queries, reviews, stress, studies
 from .db import instant, now, uid, write
 
 
@@ -34,7 +35,8 @@ def _scope_at(conn, row, cutoff):
     return item
 
 
-def _schedule(conn, case_id, question, key, cutoff, refs, claim_type=None):
+def _schedule(conn, case_id, question, key, cutoff, refs, claim_type=None, public_keywords=(), reuse_job=None,
+              *, allow_advance=False, evidence_parent=None, assigned_only=False):
     from .assistant_events import enqueue
 
     created = now()
@@ -67,14 +69,28 @@ def _schedule(conn, case_id, question, key, cutoff, refs, claim_type=None):
     if claim_type is not None and claim_type not in harness.REQUIRES:
         raise ValueError("Unknown research claim type.")
     context = dict(job_id=job, case_id=case_id, question=question, cutoff=cutoff, requested_claim=claim_type)
+    if assigned_only:
+        if not refs or claim_type not in ("fact_check","operating_mechanism") or allow_advance:
+            raise ValueError("A fixed comparison requires assigned evidence and a compatible question.")
+        context["assigned_only"] = True
+    if public_keywords:
+        context["public_keywords"] = public_keywords
+    if reuse_job:
+        context["reuse_job"] = reuse_job
+    if allow_advance:
+        context["allow_advance"] = True
+    if evidence_parent:
+        context["evidence_parent"] = evidence_parent
     tasks.enqueue(conn, "research", context, scope="public", lane="research", stamp=created,
                   ttl=7*86400, ident=job)
     enqueue(conn, "research.requested", job, {"job_id": job, "case_id": case_id, "label": question})
     return {"case_id": case_id, "job_id": job}
 
 
-def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, request_key=None, passage_ids=(), claim_type=None):
+def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, request_key=None, passage_ids=(),
+        claim_type=None, public_keywords=None, _reuse=None, _assigned_only=False):
     question = _text(question, "question", 2000)
+    terms = research_queries.keywords.validate_python([] if public_keywords is None else public_keywords, strict=True)
     key = "ask:" + (_text(request_key, "request key", 256) if request_key is not None else uid("request"))
     with _tx(conn):
         old = conn.execute(
@@ -95,6 +111,8 @@ def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, req
                 or (issuer_cik is not None and old["issuer_cik"] != issuer_cik)
                 or (cutoff and old["cutoff"] != instant(cutoff))
                 or claim_type != _context(conn, old["id"]).get("requested_claim")
+                or terms != _context(conn, old["id"]).get("public_keywords", [])
+                or _reuse != _context(conn, old["id"]).get("reuse_job")
                 or assigned != set(passage_ids)
             ):
                 raise ValueError("Research request key already used for another request.")
@@ -110,7 +128,7 @@ def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, req
         if issuer_cik:
             proven = conn.execute(
                 """SELECT 1 FROM instruments i JOIN watchlist_members m ON m.instrument_id=i.id
-                JOIN watchlists w ON w.active_snapshot_id=m.snapshot_id WHERE i.cik=? AND i.resolution_status='resolved'
+                JOIN watchlists w ON w.active_snapshot_id=m.snapshot_id WHERE i.cik=? AND i.resolution_status IN ('resolved','issuer_matched')
                 AND (? IS NULL OR i.id=?)""",
                 (issuer_cik, instrument_id, instrument_id),
             ).fetchone()
@@ -125,18 +143,69 @@ def ask(conn, question, *, instrument_id=None, issuer_cik=None, cutoff=None, req
             if not issuer_cik and cutoff is None:
                 # Today's workbench selection can have been verified after its snapshot was accepted.
                 binding = conn.execute("""SELECT i.cik FROM instruments i JOIN watchlist_members m ON m.instrument_id=i.id
-                    JOIN watchlists w ON w.active_snapshot_id=m.snapshot_id WHERE i.id=? AND i.resolution_status='resolved'
+                    JOIN watchlists w ON w.active_snapshot_id=m.snapshot_id WHERE i.id=? AND i.resolution_status IN ('resolved','issuer_matched')
                     LIMIT 1""", (instrument_id,)).fetchone()
                 issuer_cik = binding[0] if binding else None
         conn.execute(
             "INSERT INTO research_cases VALUES(?,?,?,?,?)",
             (case_id, instrument_id, issuer_cik, question, stamp),
         )
-        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else stamp, passage_ids, claim_type)
+        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else stamp, passage_ids, claim_type, terms, _reuse,
+                         allow_advance=cutoff is None and not _assigned_only,assigned_only=_assigned_only)
 
 
-def follow_up(conn, case_id, question, request_key, *, cutoff=None, passage_ids=None):
+def methods(conn):
+    """Latest completed use of each frozen method, with no grant of access to the original company."""
+    results, seen = [], set()
+    for row in conn.execute("""SELECT id,case_id,question,preflight,cutoff FROM research_jobs
+            WHERE state='accepted' AND json_extract(preflight,'$.method') IS NOT NULL
+            AND json_extract(result,'$.method_gap') IS NULL ORDER BY accepted_at DESC,rowid DESC"""):
+        plan = json.loads(row["preflight"])
+        key = plan["design_hash"]
+        if key not in seen:
+            results.append(dict(job_id=row["id"],case_id=row["case_id"],question=row["question"],
+                                cutoff=row["cutoff"],design_hash=key,**studies.recipe(plan)))
+            seen.add(key)
+    return results
+
+
+def reuse_method(conn, source_job, instrument_id, question, request_key):
+    with _tx(conn):
+        source = _job(conn,source_job)
+        design = json.loads(source["preflight"] or "{}")
+        if source["state"]!="accepted" or not design.get("method") or json.loads(source["result"]).get("method_gap"):
+            raise ValueError("Choose a completed study with a reusable method.")
+        target = conn.execute("""SELECT i.cik,i.ticker FROM instruments i JOIN watchlist_members m ON m.instrument_id=i.id
+            JOIN watchlists w ON w.active_snapshot_id=m.snapshot_id WHERE i.id=?
+            AND i.resolution_status IN ('resolved','issuer_matched')""",(instrument_id,)).fetchone()
+        if not target or not target[0]:
+            raise ValueError("Choose an active issuer with verified identity.")
+        refs = []
+        if design["method"]["calculator"]=="delayed_entry.v1":
+            from . import event_studies
+            refs = event_studies.company_panel(conn,source,target["ticker"],target["cik"])
+        return ask(conn,question,instrument_id=instrument_id,issuer_cik=target[0],request_key=request_key,
+                   claim_type=design["claim_type"],_reuse=source_job,passage_ids=refs)
+
+
+def _required_recipe(conn, job_id):
+    context = _context(conn,job_id)
+    if context.get("evidence_parent"):
+        return studies.recipe(json.loads(_job(conn,context["evidence_parent"])["preflight"]))
+    source = context.get("reuse_job")
+    if not source:
+        row = conn.execute("SELECT origin_job FROM review_runs WHERE job_id=? OR evidence_job=?",
+                           (job_id,job_id)).fetchone()
+        source = row[0] if row else None
+    if source:
+        plan = json.loads(_job(conn,source)["preflight"])
+        if plan.get("method"):
+            return studies.recipe(plan)
+
+
+def follow_up(conn, case_id, question, request_key, *, cutoff=None, passage_ids=None, public_keywords=None):
     question = _text(question, "question", 2000)
+    terms = research_queries.keywords.validate_python([] if public_keywords is None else public_keywords, strict=True)
     key = "follow:" + case_id + ":" + _text(request_key, "request key", 256)
     with _tx(conn):
         previous = conn.execute(
@@ -158,6 +227,7 @@ def follow_up(conn, case_id, question, request_key, *, cutoff=None, passage_ids=
                 old["question"] != question
                 or (cutoff and old["cutoff"] != instant(cutoff))
                 or (passage_ids is not None and set(passage_ids) != assigned)
+                or terms != _context(conn, old["id"]).get("public_keywords", [])
             ):
                 raise ValueError("Follow-up key already used for another question.")
             return {"case_id": case_id, "job_id": old["id"]}
@@ -168,7 +238,56 @@ def follow_up(conn, case_id, question, request_key, *, cutoff=None, passage_ids=
                     "SELECT passage_id FROM job_passages WHERE job_id=? AND assigned=1", (previous[0],)
                 )
             ]
-        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else now(), passage_ids, _context(conn, previous[0]).get("requested_claim"))
+        return _schedule(conn, case_id, question, key, instant(cutoff) if cutoff else now(), passage_ids,
+                         _context(conn, previous[0]).get("requested_claim"), terms,allow_advance=cutoff is None)
+
+
+def _advance(conn,row,context,result,stamp):
+    if row["kind"]!="research" or not context.get("allow_advance") or context.get("evidence_parent"):
+        raise ValueError("Only an original, current public research assignment can continue once.")
+    job = _job(conn,row["id"])
+    plan = json.loads(job["preflight"] or "{}")
+    if (not plan.get("claim_type") or plan.get("legacy") or plan.get("stress_inputs") or
+            job["filing_accession"] or job["cutoff"]>=stamp):
+        raise ValueError("Use a current non-scenario preflight. Filing reviews use their trigger capture.")
+    if job["instrument_id"] and job["issuer_cik"] and not conn.execute("""SELECT 1 FROM instruments
+            WHERE id=? AND cik=? AND resolution_status IN ('resolved','issuer_matched')""",
+            (job["instrument_id"],job["issuer_cik"])).fetchone():
+        raise ValueError("The commissioned issuer must still match the listing.")
+    run = conn.execute("""SELECT h.evidence_job,r.state,r.due_at,h.trigger_key FROM review_runs h
+              JOIN review_rules r ON h.origin_job=r.origin_job WHERE h.job_id=?""",(job["id"],)).fetchone()
+    if run and (run["evidence_job"] or run["state"]=="stopped" or
+                run["trigger_key"]!="deadline" and run["due_at"]<=stamp):
+        raise ValueError("Review cannot open another edition.")
+    acquired = conn.execute("""SELECT p.id,d.seq FROM research_acquisitions a
+        JOIN documents d ON d.id=a.document_id JOIN passages p ON p.document_id=d.id
+        WHERE a.job_id=:id AND a.checked_at<=:at AND d.received_at<=:at AND p.available_at<=:at
+          AND (d.published_at IS NULL OR d.published_at<=:at)
+          AND (d.seq>:frozen_seq OR d.received_at>:cutoff OR p.available_at>:cutoff)
+          AND (d.issuer_cik IS NULL OR d.issuer_cik=:issuer_cik)
+        GROUP BY d.seq HAVING min(p.rowid) IS NOT NULL ORDER BY d.seq""",dict(job,at=stamp)).fetchall()
+    if not acquired:
+        raise ValueError("Capture new public material for this job before continuing.")
+    refs = [r[0] for r in conn.execute("SELECT passage_id FROM job_passages WHERE job_id=? AND assigned=1",(job["id"],))]
+    # Unpinned pages remain searchable in the same case. Never grant fresh external search terms.
+    refs += [r["id"] for r in acquired[:32-len(refs)]]
+    follow = _schedule(conn,job["case_id"],job["question"],"captures:"+job["id"],stamp,refs,plan["claim_type"],
+                       reuse_job=context.get("reuse_job"),evidence_parent=job["id"])
+    ident = follow["job_id"]
+    if run:
+        conn.execute("UPDATE review_runs SET evidence_job=? WHERE job_id=?",(ident,job["id"]))
+    conn.execute("INSERT OR IGNORE INTO assisted_tasks SELECT ?,? FROM assisted_tasks WHERE task_id=?",
+                 (ident,stamp,job["id"]))
+    _finish(conn,job,dict(state="gap",gap_code="new_edition",preflight=plan,
+             reason="本期截止后取得原件，已另开一期复查。",next_check="按同一方法核对新材料。",
+             passage_ids=[],calculation_ids=[],evidence_job=ident),stamp)
+
+
+def continue_research(conn,task_id,lease):
+    """Complete an acquisition-only task and atomically freeze one successor. Same-lease retries are safe."""
+    tasks.submit(conn,"public",task_id,lease,{"advance":"captured_evidence"},_advance)
+    saved = json.loads(_job(conn,task_id)["result"])
+    return dict(state="done",evidence_job=saved["evidence_job"],next="Use claim_task for the queued edition.")
 
 
 def list_cases(conn):
@@ -176,6 +295,7 @@ def list_cases(conn):
 
 
 def case(conn, case_id):
+    from . import observations
     row = conn.execute("SELECT * FROM research_cases WHERE id=?", (case_id,)).fetchone()
     if not row:
         raise ValueError("Unknown case.")
@@ -189,6 +309,8 @@ def case(conn, case_id):
             FROM research_acquisitions a JOIN documents d ON d.id=a.document_id WHERE job_id=?
             ORDER BY checked_at,document_id""", (job["id"],))
         jobs.append({**dict(job), "acquisitions": [dict(row) for row in captures],
+                     "observations":observations.status(conn,job["id"]),
+                     "reuse_job":_context(conn,job["id"]).get("reuse_job"),
                      "result": _result(conn, job) if job["result"] else None})
     return {**dict(row), "case_id": case_id, "jobs": jobs, "review_conditions": reviews.records(conn, case_id)}
 
@@ -196,6 +318,8 @@ def case(conn, case_id):
 def _job(conn, ident):
     row = conn.execute(
         """SELECT j.*,c.instrument_id,c.issuer_cik,
+        coalesce((SELECT json_extract(t.context,'$.assigned_only') FROM agent_tasks t
+                  WHERE t.id=j.id AND t.kind='research' AND t.scope='public'),0) AS assigned_only,
         (SELECT trigger_key FROM review_runs r WHERE (r.job_id=j.id OR r.evidence_job=j.id)
          AND r.event_id IS NOT NULL) AS filing_accession
         FROM research_jobs j JOIN research_cases c ON c.id=j.case_id WHERE j.id=?""",
@@ -212,9 +336,41 @@ def _worker(key):
     return tasks.digest(key)
 
 
+def _source_links(conn, citations, cutoff):
+    """An archived feed and the article it links to have different coverage."""
+    by_id = {p["id"]:p for p in citations}
+    if not by_id:
+        return
+    for row in conn.execute("""SELECT x.passage_id,e.url FROM event_evidence x
+        JOIN event_versions e USING(event_id,version) WHERE x.passage_id IN (SELECT value FROM json_each(?))
+          AND e.url IS NOT NULL AND x.witness_source=e.source_id AND e.received_at<=?
+          AND (e.published_at IS NULL OR e.published_at<=?) ORDER BY e.received_at""",
+        (json.dumps(list(by_id)),cutoff,cutoff)):
+        ref = by_id[row[0]]
+        if row[1].startswith(("https://","http://")) and ref["source_url"]!=row[1]:
+            ref.setdefault("article_url",row[1])
+
+
+def _other_links(result,citations):
+    """Flag explicit URLs outside the frozen references. This is not a semantic fact check."""
+    content = " ".join(result.get(k) or "" for k in ("hypothesis","alternative","next_check"))
+    for check in result.get("fact_checks", result.get("checks", [])):
+        content += " " + check["quote"] + " " + (check.get("statement") or "")
+    if "http" not in content.lower():
+        return []
+    links = {url.rstrip(".,:;!?)】）]") for url in re.findall(r"""https?://[^\s<>"'，。！？；、（）【】]+""",content,re.I)}
+    return sorted(links-{ref.get(k) for ref in citations for k in ("source_url","article_url")})
+
+
 def _result(conn, job):
     saved = json.loads(job["result"])
+    orphan = studies.unlinked(conn,job["id"],saved)
+    if orphan:
+        saved["unlinked_calculation"] = orphan
     citations = [evidence.passage(conn, ref, cutoff=job["cutoff"]) for ref in saved.pop("passage_ids")]
+    _source_links(conn,citations,job["cutoff"])
+    if links:=_other_links(saved,citations):
+        saved["unverified_links"] = links
     calculations = []
     for ref in saved.pop("calculation_ids"):
         calc = conn.execute(
@@ -223,6 +379,11 @@ def _result(conn, job):
         calculations.append({"receipt": ref, **json.loads(calc[0])})
     if saved["state"] == "accepted":
         saved.setdefault("conclusion_level", "legacy_ungraded")
+    if saved.get("study_id"):
+        saved["study"] = studies.receipt(conn,job["id"],saved["study_id"])
+    if calculations and _context(conn,job["id"]).get("assigned_only"):
+        from . import operating
+        saved["derived"] = operating.combine(calculations)
     return {**saved, "citations": citations, "calculations": calculations}
 
 
@@ -243,20 +404,54 @@ def _authorize(conn, job_id, worker_key, *, planned=True):
 def task_context(conn, context):
     job = _job(conn, context["job_id"])
     frozen_plan = json.loads(job["preflight"]) if job["preflight"] else None
-    scenario = (frozen_plan or {}).get("claim_type", context.get("requested_claim")) == "stress_scenario"
+    required = _required_recipe(conn,job["id"])
+    claim = (frozen_plan or required or {}).get("claim_type", context.get("requested_claim"))
+    scenario = claim == "stress_scenario"
+    calculator = ((frozen_plan or required or {}).get("method") or {}).get("calculator")
+    outcome = (harness.FactReview if claim == "fact_check" else harness.Finding) | harness.Gap
+    if context.get("allow_advance"):
+        outcome = outcome | harness.ContinueWithEvidence
+    review = ("For fact_check, supply checks instead of hypothesis. Quote one contiguous extract per check "
+              "with passage_id and context for subject, date, units and planned vs achieved status. "
+              "Use supported only for verbatim text. Include statement for interpretation (including translations), "
+              "contradicted or insufficient. Specify missing originals or independent review in next_check. ")
+    fixed_evidence = (review if claim == "fact_check" else
+                      "Call compare_financials for every matched financial pair and include each receipt in calculation_ids. "
+                      "Use its derived ratios and differences, preserving the periods. Do not estimate any additional figures. ")
+    fixed = ("Use plan_research with the requested claim, competing explanation and falsifier. "
+             "This is a closed comparison. Use list_evidence and read_evidence on ALL assigned passages. "
+             f"Cite every passage, including irrelevant or contradictory ones. {fixed_evidence}"
+             "No discovery, new captures, external links, outside knowledge or method selection. "
+             "Explain limitations, distinguish publication from local receipt, and submit_task.")
+    result_fields = (review + "Only copy passage_ids from run_study.submission_fields. " if claim == "fact_check"
+                     else "Add hypothesis and cite all supporting passages. ")
     return {**context, "issuer_cik":job["issuer_cik"], "instrument_id":job["instrument_id"],
             **reviews.context(conn, job["id"], bool(frozen_plan)),
-            "plan":frozen_plan, "plan_schema":harness.Plan.model_json_schema(),
+            "plan":frozen_plan, "plan_schema":harness.Plan.model_json_schema(),"required_plan":required,
+            "calculation_schema":studies.schema(calculator),
+            "required_inputs":studies.requirements(conn,job["id"]),
             "result_schema":(harness.ScenarioReview.model_json_schema() if scenario else
-                             TypeAdapter(harness.Finding | harness.Gap).json_schema()),
-            "instructions":("Freeze a stress_scenario plan with hypothetical inputs. Inspect the computed paths in "
+                             TypeAdapter(outcome).json_schema()),
+            "instructions":(fixed if job["assigned_only"] else
+                            "Freeze a stress_scenario plan with hypothetical inputs. Inspect the computed paths in "
                             "plan.projection before submitting alternative and next_check." if scenario else
-                           "Use plan_research(task_id, lease, plan) before reading or comparing evidence. "
+                           "If present use required_plan unchanged. Use plan_research(task_id, lease, plan) before reading or comparing evidence. "
+                           "Refresh task_context after planning for the applicable result_schema. "
+                           "For a calculator use run_study(inputs) with the calculation_schema and required_inputs. "
+                           "When run_study returns a calculation, copy submission_fields into result. "
+                           f"{result_fields}Add alternative and next_check, then submit_task. "
+                           "Even a partial calculation needs its study_id. Use method_gap only if no calculation ran. "
+                           "Missing returns and predictive evidence limit interpretation, not the historical count. "
                            "Use list_evidence, read_evidence and compare_financials with task_id and lease. "
                            "For a filing review, inspect review.prior_finding and capture_public(sec_filing) for the "
                            "trigger accession. Review its primary text in the returned evidence_job. "
-                           "Discover eligible acquisitions with list_research_tools. Use capture_public after planning; "
-                           "new material is citable in a follow-up with a new cutoff. "
+                           "Discover with list_research_tools, then describe_research_tool for the selected inputSchema. "
+                           "After planning use capture_public(provider, arguments) with those fields. "
+                           "For an ownership review, use sec_disclosures over the single UTC day in the trigger, "
+                           "then collect each ownership_position in that index. "
+                           "If allow_advance is true, submit_task with result {\"advance\":\"captured_evidence\"} "
+                           "once after all new captures. It closes the lease and queues one same-plan "
+                           "edition. For a returned evidence_job from sec_filing, use that dedicated edition. "
                            "Submit a finding or an empty-evidence gap via submit_task.")}
 
 
@@ -268,9 +463,14 @@ def preflight(conn, task_id, lease, plan):
         requested = _context(conn, task_id).get("requested_claim")
         if requested and proposal["claim_type"] != requested:
             raise ValueError("Claim type differs from the commissioned research question.")
+        if job["assigned_only"] and model.method:
+            raise ValueError("Review the assigned passages directly, without a separate method.")
+        required = _required_recipe(conn,task_id)
+        if required and required!=proposal:
+            raise ValueError("Use the frozen required_plan or open a separate study for a different design.")
         if job["preflight"]:
             saved = json.loads(job["preflight"])
-            if any(saved[k] != v for k,v in proposal.items()) or saved.get("legacy"):
+            if studies.recipe(saved)!=proposal or saved.get("legacy"):
                 raise ValueError("Frozen plan is immutable. Open a follow-up for a different method.")
             return saved
         manifests = ([stress.CAPABILITY] if model.stress_inputs else
@@ -279,6 +479,12 @@ def preflight(conn, task_id, lease, plan):
                      **harness.assess(proposal["claim_type"], manifests))
         if model.stress_inputs:
             saved["projection"] = stress.calculate(model.stress_inputs)
+        if model.method:
+            saved["design_hash"] = tasks.digest(tasks.encoded(proposal))
+            saved["calculation_schema"] = studies.schema(model.method.calculator)
+            available = studies.available(conn,job,model.method.calculator)
+            if available:
+                saved["available_inputs"] = available
         conn.execute("UPDATE research_jobs SET preflight=? WHERE id=?", (tasks.encoded(saved),task_id))
         return saved
 
@@ -326,7 +532,7 @@ def _passage(conn, job, ref):
     assigned = conn.execute(
         "SELECT 1 FROM job_passages WHERE job_id=? AND passage_id=? AND assigned=1", (job["id"], ref)
     ).fetchone()
-    if item["seq"] > job["frozen_seq"] or (not _belongs(job, item) and not assigned and
+    if item["seq"] > job["frozen_seq"] or (job["assigned_only"] and not assigned) or (not _belongs(job, item) and not assigned and
             not conn.execute(_ACQUIRED + ":document_id", {**job, "document_id":item["document_id"]}).fetchone()):
         raise ValueError("Passage outside the job scope.")
     return item
@@ -353,6 +559,8 @@ def _sources(conn, job, *, origins_only=False, query=None, received_after=None):
         for r in conn.execute(
             f"""SELECT {fields} FROM passages p JOIN documents d ON d.id=p.document_id
         WHERE d.seq<=:frozen_seq AND d.received_at<=:cutoff AND p.available_at<=:cutoff
+        AND (NOT :assigned_only OR EXISTS(SELECT 1 FROM job_passages a WHERE a.job_id=:job
+                                      AND a.passage_id=p.id AND a.assigned=1))
         AND (:received_after IS NULL OR max(d.received_at,p.available_at,coalesce(d.published_at,''))>:received_after)
         AND (d.published_at IS NULL OR d.published_at<=:cutoff) AND ((:instrument_id IS NULL AND :issuer_cik IS NULL)
             OR d.issuer_cik=:issuer_cik OR (d.instrument_id=:instrument_id AND
@@ -374,7 +582,9 @@ def _mark_read(conn, job_id, passage_id):
 
 def read(conn, job_id, worker_key, passage_id):
     with _tx(conn):
-        item = _passage(conn, _authorize(conn, job_id, worker_key), passage_id)
+        job = _authorize(conn, job_id, worker_key)
+        item = _passage(conn, job, passage_id)
+        _source_links(conn,[item],job["cutoff"])
         _mark_read(conn, job_id, passage_id)
         return item
 
@@ -400,7 +610,21 @@ def compare(conn, job_id, worker_key, current, baseline):
             "SELECT id FROM financial_calculations WHERE job_id=? AND current_ref=? AND baseline_ref=?",
             (job_id, current, baseline),
         ).fetchone()[0]
+        if job["assigned_only"]:
+            from . import operating
+            rows = conn.execute("SELECT id,result FROM financial_calculations WHERE job_id=? ORDER BY rowid",(job_id,))
+            result["derived"] = operating.combine([dict(receipt=r[0],**json.loads(r[1])) for r in rows])
         return {"receipt": ref, **result}
+
+
+def run_study(conn,task_id,lease,inputs):
+    job = _authorize(conn,task_id,lease)
+    key,arguments,result = studies.calculate(conn,job,inputs,lambda ident:_passage(conn,job,ident))
+    with _tx(conn):
+        _authorize(conn,task_id,lease)
+        for ref in result["sources"]:
+            _mark_read(conn,task_id,ref["id"])
+        return studies.save(conn,task_id,key,arguments,result)
 
 
 def apply(conn, row, context, result, stamp):
@@ -435,12 +659,13 @@ def apply(conn, row, context, result, stamp):
             available = _sources(conn, job, origins_only=True, received_after=prior[0] if prior else None)
         if available:
             raise ValueError("Eligible evidence exists. Inspect it before submitting a research result.")
-        saved = dict(state="gap", gap_code=code, **gap.model_dump(),
+        saved = dict(state="gap", gap_code=code, **gap.model_dump(),preflight=plan,
                      passage_ids=[], calculation_ids=[])
     else:
         if not job["preflight"]:
             raise ValueError("Research preflight required.")
-        finding = harness.Finding.model_validate(result)
+        review = harness.FactReview.model_validate(result) if plan["claim_type"] == "fact_check" else None
+        finding = review.finding() if review else harness.Finding.model_validate(result)
         refs, calcs = finding.passage_ids, finding.calculation_ids
         if len(set(refs)) != len(refs) or len(set(calcs)) != len(calcs):
             raise ValueError("Duplicate research reference.")
@@ -452,6 +677,21 @@ def apply(conn, row, context, result, stamp):
                                 (job["id"], ref)).fetchone():
                 raise ValueError("A citation must be read by the assigned worker.")
             passages.append(_passage(conn, job, ref))
+        if job["assigned_only"]:
+            required = {v[0] for v in conn.execute(
+                "SELECT passage_id FROM job_passages WHERE job_id=? AND assigned=1",(job["id"],))}
+            if required!=set(refs):
+                raise ValueError("Read and cite all assigned passages, including any without new information.")
+            _source_links(conn,passages,job["cutoff"])
+            if _other_links(result,passages):
+                raise ValueError("Remove URLs outside the assigned evidence and base conclusions on the frozen excerpts.")
+            if plan["claim_type"]=="operating_mechanism":
+                covered = set()
+                for pair in conn.execute("""SELECT current_ref,baseline_ref FROM financial_calculations
+                    WHERE job_id=? AND id IN (SELECT value FROM json_each(?))""",(job["id"],json.dumps(calcs))):
+                    covered.update(pair)
+                if covered!=required:
+                    raise ValueError("Compare every assigned financial pair and include all receipts in calculation_ids.")
         if filing and not any(p["origin"] == "sec_filing" and p["source_url"] == filing and
                               p["issuer_cik"] == job["issuer_cik"] for p in passages):
             raise ValueError("Cite the triggered primary filing or record the missing filing as a gap.")
@@ -460,9 +700,14 @@ def apply(conn, row, context, result, stamp):
                                 (job["id"], ref)).fetchone()
             if not pair or not set(pair).issubset(refs):
                 raise ValueError("A calculation must cite both inputs from this assignment.")
+        study_inputs = studies.verify(conn,job,plan,finding)
+        if review and set(refs) - study_inputs - {check.passage_id for check in review.checks}:
+            raise ValueError("Use a check for each cited passage outside the study receipt.")
         audit = harness.audit(plan, finding, passages)
-        saved = dict(state="accepted", **finding.model_dump(exclude={"sample","conclusion_level","rival_status","rival_passage_ids"}),
+        saved = dict(state="accepted", **finding.model_dump(exclude_none=True,exclude={"sample","conclusion_level","rival_status","rival_passage_ids"}),
                      preflight=plan, audit=audit, conclusion_level=audit["level"])
+        if review:
+            saved["fact_checks"] = review.cited_checks(passages)
     _finish(conn, job, saved, stamp)
 
 
@@ -503,28 +748,53 @@ def close_gap(conn, job_id, worker_key, reason, next_check):
                           json.dumps(["gap",reason,next_check]))
 
 
+def _acquisition_job(conn,job_id,worker_key,*,planned=False):
+    job = _authorize(conn,job_id,worker_key,planned=planned)
+    if job["assigned_only"]:
+        raise ValueError("This comparison is limited to assigned evidence. Use list_evidence after planning.")
+    return job
+
+
 def list_research_tools(conn, job_id, worker_key, query="", after=""):
-    job = _authorize(conn, job_id, worker_key, planned=False)
+    job = _acquisition_job(conn, job_id, worker_key)
     return external_tools.discover(job, query, after)
 
 
-def capture_public(conn, job_id, worker_key, provider, reference=None):
-    job = _authorize(conn, job_id, worker_key)
-    tool, document = external_tools.acquire(conn, job, provider, reference)
+def describe_research_tool(conn, job_id, worker_key, provider):
+    job = _acquisition_job(conn, job_id, worker_key)
+    job["public_keywords"] = _context(conn, job_id).get("public_keywords", [])
+    return external_tools.describe(job, provider)
+
+
+def capture_public(conn, job_id, worker_key, provider, reference=None, arguments=None):
+    job = _acquisition_job(conn, job_id, worker_key,planned=True)
+    if arguments is not None and json.loads(job["preflight"]).get("legacy"):
+        raise ValueError("Typed acquisitions require a research edition with a frozen plan_research preflight.")
+    job["public_keywords"] = _context(conn, job_id).get("public_keywords", [])
+    tool, document = external_tools.acquire(conn, job, provider, reference, arguments)
     with _tx(conn):
         _authorize(conn, job_id, worker_key)
-        if document.get("status") == "gap":
-            return dict(**document, provider=tool.name, cutoff=job["cutoff"])
-        saved = evidence.capture(conn, **document, origin=tool.origin, retention="full",
-                                 instrument_id=job["instrument_id"] if document.get("issuer_cik") else None)
         stamp = now()
-        conn.execute("""INSERT INTO research_acquisitions VALUES(?,?,?,?)
-                        ON CONFLICT(job_id,document_id,tool) DO NOTHING""",
-                     (job_id, saved["document_id"], tool.name, stamp))
+        def archive(material):
+            saved = evidence.capture(conn, **material, origin=tool.origin, retention="full",
+                                     instrument_id=job["instrument_id"] if material.get("issuer_cik") else None)
+            conn.execute("""INSERT INTO research_acquisitions VALUES(?,?,?,?)
+                            ON CONFLICT(job_id,document_id,tool) DO NOTHING""",
+                         (job_id, saved["document_id"], tool.name, stamp))
+            return saved
+        index = document.pop("index_document", None)
+        selection = {"selection_index": archive(index)} if index is not None else {}
+        directory = document.pop("filing_directory_document", None)
+        if directory is not None:
+            selection["filing_directory"] = archive(directory)
+        if document.get("status") == "gap":
+            return dict(**document, **selection, provider=tool.name, cutoff=job["cutoff"])
+        saved = {**archive(document), **selection}
         if job["filing_accession"] and tool.name == "sec_filing":
             follow = reviews.captured_filing(conn, job, saved, stamp)
             if follow:
                 return dict(**saved, status="ok", provider=tool.name, cutoff=job["cutoff"],
                             checked_at=document["received_at"], evidence_job=follow)
     return dict(**saved, status="ok", provider=tool.name, cutoff=job["cutoff"], checked_at=document["received_at"],
-                next="Open a follow-up to use newly received evidence.")
+                next=('After all captures submit_task with result {"advance":"captured_evidence"} for a new cutoff.' if
+                      _context(conn,job_id).get("allow_advance") else "Open a follow-up to use newly received evidence."))

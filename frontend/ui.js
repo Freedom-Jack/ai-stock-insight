@@ -251,6 +251,7 @@ export const states = {
   ready: '等待领取',
   leased: '处理中',
   done: '已完成',
+  cancelled: '已取消',
   expired: '已过期',
   unrequested: '尚未请求',
   pending: '待研究',
@@ -258,7 +259,13 @@ export const states = {
   accepted: '已形成结论',
   gap: '证据不足',
   ok: '正常',
+  partial: '覆盖不全',
   degraded: '采集失败',
   delayed: '来源延迟',
   empty: '来源暂无条目',
 };
+export const changes = {
+  challenges: '出现反证', supports: '有新增支持', no_change: '未改变判断', uncertain: '影响待核实',
+};
+export const jobLink = (id, title) =>
+  h('a', { href: '/research?job=' + encodeURIComponent(id) }, title);

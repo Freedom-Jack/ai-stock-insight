@@ -41,6 +41,7 @@ _PRIVATE_REPORT_FIELDS = {
     "PORTFOLIO",
 }
 _REPORT_COLUMNS = _PRIVATE_REPORT_FIELDS | {"CASH", "PNL"}
+_REMOVAL = "Replacement removes at least half of active membership."
 
 
 def _project(fields):
@@ -146,6 +147,19 @@ def _hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _issuers(conn,ticker,venue,kind):
+    """Share classes may use different separators. Never infer a separator from a bare ticker."""
+    alternate = ticker
+    if kind=="STK" and re.fullmatch(r"[A-Z0-9]+[.-][A-Z]",ticker):
+        other = ticker[:-2]+("-" if ticker[-2]=="." else ".")+ticker[-1]
+        if not conn.execute("""SELECT 1 FROM listing_directory WHERE source='nasdaq' AND ticker=?""",
+                            (other,)).fetchone():
+            alternate = other
+    return conn.execute("""SELECT cik,name FROM listing_directory
+        WHERE source='sec' AND ticker IN (?,?) AND venue=? ORDER BY ticker=? DESC""",
+        (ticker,alternate,venue,ticker)).fetchall()
+
+
 def _identity(conn, entry, source):
     # Directory matches enrich a submitted listing only where it has one unambiguous venue/class.
     key = _key(entry, source)
@@ -163,25 +177,66 @@ def _identity(conn, entry, source):
             WHERE source='nasdaq' AND ticker=? AND (? IS NULL OR venue=?)""",
             (values["ticker"], values["listing_exchange"], values["listing_exchange"]),
         ).fetchall()
+    exact_listing = False
     if len(matches) == 1:
         item = matches[0]
         if values["security_type"] in (None, item["security_type"]):
+            exact_listing = True
             values["listing_exchange"] = item["venue"]
             values["security_type"] = item["security_type"]
             values["currency"] = "USD"
     cik = name = None
-    if values["security_type"] in ("STK", "ADR") and values["currency"] == "USD":
-        matches = conn.execute(
-            "SELECT cik,name FROM listing_directory WHERE source='sec' AND ticker=? AND venue=?",
-            (values["ticker"], values["listing_exchange"]),
-        ).fetchall()
+    # The two directories can agree on an issuer without establishing the
+    # security class. That authorizes disclosure research only, never a quote.
+    issuer_only = exact_listing and values["security_type"] is None
+    if (values["security_type"] in ("STK", "ADR") or issuer_only) and values["currency"] == "USD":
+        matches = _issuers(conn,values["ticker"],values["listing_exchange"],values["security_type"]) if values["ticker"] else []
         if len({r["cik"] for r in matches}) == 1:
             cik, name = matches[0]
     if existing and existing["cik"] and existing["cik"] != cik:
         # A changed issuer cannot take ownership of a historical listing's cases.
         return key, values, existing["cik"], existing["issuer_name"], "issuer_unverified"
-    state = "resolved" if cik else "identified_listing" if all(values[f] for f in LISTING) else "provisional"
+    if cik and exact_listing and (issuer_only or values["security_type"]=="STK"):
+        verified = filing_security(conn,cik,values["ticker"],values["listing_exchange"],now())
+        if verified and (issuer_only or verified["security_type"]=="ADR"):
+            # Generic exchange directories can call the foreign underlying "common stock".
+            # Do not alter a specified contract or a class explicitly supplied by the user.
+            if not issuer_only and (entry.get("conid") or entry["security_type"]):
+                return key, values, cik, name, "issuer_matched"
+            values["security_type"] = verified["security_type"]
+            issuer_only = False
+    state = "identified_listing" if all(values[f] for f in LISTING) else "provisional"
+    if cik:
+        state = "issuer_matched" if issuer_only else "resolved"
     return key, values, cik, name, state
+
+
+def filing_security(conn,cik,ticker,venue,stamp):
+    """Only the most recently checked form for this issuer can supplement two current directories."""
+    from .agent_tasks import shift
+    row = conn.execute("""SELECT x.security_type,x.passage_ids,d.source_url,f.checked_at,f.accession,
+            d.title,d.version_hash
+           FROM filing_extracts f LEFT JOIN filing_securities x ON (x.issuer_cik,x.accession)=(f.issuer_cik,f.accession)
+           AND x.ticker=? AND x.venue=? LEFT JOIN documents d ON d.id=f.document_id
+           WHERE f.issuer_cik=? AND f.checked_at<=? AND f.published_at BETWEEN ? AND ?
+           ORDER BY f.published_at DESC LIMIT 1""",(ticker,venue,cik,stamp,shift(stamp,-450*86400),stamp)).fetchone()
+    if not row or not row["security_type"]:
+        return
+    result = dict(row,passage_ids=json.loads(row["passage_ids"]))
+    if row["security_type"]=="STK" and row["title"].startswith(("SEC XBRL · 20-F · ","SEC XBRL · 40-F · ")):
+        # A foreign issuer can tag the underlying shares on the US cover even when
+        # only depositary receipts trade there. Check the directory or an explicit listing passage.
+        proof = conn.execute("""SELECT p.id,d.received_at FROM documents d JOIN passages p ON d.id=p.document_id
+            WHERE d.origin='depositary_review' AND d.version_hash=? AND d.source_url=? AND d.issuer_cik=?
+            AND p.locator=? AND d.received_at<=? AND p.available_at<=? ORDER BY d.seq LIMIT 1""",
+            (row["version_hash"],row["source_url"],cik,"listing/"+venue+"/"+ticker,stamp,stamp)).fetchone()
+        if proof:
+            result.update(security_type="ADR",checked_at=max(proof["received_at"],row["checked_at"]),
+                          review_id=proof["id"])
+        elif not conn.execute("""SELECT 1 FROM listing_directory WHERE source='nasdaq' AND ticker=? AND venue=?
+              AND (security_type='STK' OR lower(name) LIKE '% new york registry shares')""",(ticker,venue)).fetchone():
+            return
+    return result
 
 
 def _save_instrument(conn, binding):
@@ -309,7 +364,7 @@ def import_snapshot(conn, raw, *, complete, source_id="personal", name=None):
         elif weak or any(b[-1] == "issuer_unverified" for b in bindings):
             reason, state = "The proposed identity binding changed. Review this snapshot.", "candidate"
         elif removed and len(removed) * 2 >= len(old_keys):
-            reason, state = "Replacement removes at least half of active membership.", "candidate"
+            reason, state = _REMOVAL, "candidate"
         else:
             reason, state = "", "active"
         ident = uid("snapshot")
@@ -355,6 +410,80 @@ def read_file(path):
 
 def import_file(conn, path, *, complete, source_id="personal", name=None):
     return import_snapshot(conn, read_file(path), complete=complete, source_id=source_id, name=name)
+
+
+def _unresolved(conn,ident,snapshot):
+    active = conn.execute("""SELECT s.watchlist_id,s.projected,m.position FROM watchlist_snapshots s
+        JOIN watchlists w ON w.active_snapshot_id=s.id AND w.last_snapshot_id=s.id
+        JOIN watchlist_members m ON m.snapshot_id=s.id JOIN instruments i ON i.id=m.instrument_id
+        WHERE s.id=? AND i.id=? AND i.resolution_status='provisional' AND i.conid IS NULL AND i.cik IS NULL
+        AND i.currency IS NULL AND i.security_type IS NULL AND i.listing_exchange IS NULL""",(snapshot,ident)).fetchone()
+    if not active:
+        raise ValueError("名单或证券身份已更新，请刷新后核对。")
+    source = active["watchlist_id"]
+    if source.startswith("ibkr-watch-") or (os.getenv("STOCKINSIGHT_WATCHLIST_FILE") and
+            source==(os.getenv("STOCKINSIGHT_WATCHLIST_NAME") or "file-watchlist")):
+        raise ValueError("请在原始来源核对自动同步名单。")
+    return source,json.loads(active["projected"]),active["position"]-1
+
+
+def listing_choices(conn,ident,snapshot,text=""):
+    """Show local candidates, never bind a provisional name merely because a match seems likely."""
+    _,entries,index = _unresolved(conn,ident,snapshot)
+    bare = entries[index]["ticker"].replace(".","").replace("-","")
+    query = text.strip().upper()
+    if query:
+        if len(query)>80 or _ACCOUNT.search(query):
+            raise ValueError("只输入公开代码或公司名。")
+        rows = conn.execute("""SELECT * FROM listing_directory WHERE source='nasdaq'
+            AND (instr(ticker,?)=1 OR (length(?)>=3 AND instr(upper(name),?)>0))
+            ORDER BY ticker=? DESC,instr(ticker,?)=1 DESC,length(ticker),ticker LIMIT 48""",
+            (query,query,query,query,query))
+    else:
+        # An exact single-suffix match is a hint, including a punctuation-free import.
+        candidates = [bare[:-1]+sep+bare[-1:] for sep in (".","-")]
+        rows = conn.execute("""SELECT * FROM listing_directory WHERE source='nasdaq'
+                             AND ticker IN (?,?) AND security_type='STK' ORDER BY ticker""",candidates)
+    results = []
+    for row in rows:
+        try:
+            candidate = _project(dict(ticker=row["ticker"],listing_exchange=row["venue"],
+                                      security_type=row["security_type"] or "",currency="USD"))
+        except ValueError:
+            continue
+        if candidate["security_type"] not in ("STK","ETF","ADR"):
+            continue
+        _,_,cik,name,status = _identity(conn,candidate,"")
+        if status!="resolved" and not (candidate["security_type"]=="ETF" and status=="identified_listing"):
+            continue
+        results.append(dict(ticker=row["ticker"],listing_exchange=row["venue"],security_type=row["security_type"],
+                            cik=cik,name=name or row["name"],exchange_name=row["name"]))
+        if len(results)==10:
+            break
+    return results
+
+
+def confirm_listing(conn,ident,snapshot,selection):
+    """A deliberate correction creates a new accepted local snapshot. No source write or history transfer."""
+    with write(conn):
+        source,rows,index = _unresolved(conn,ident,snapshot)
+        matches = [x for x in listing_choices(conn,ident,snapshot,selection["ticker"]) if x==selection]
+        if len(matches)!=1:
+            raise ValueError("上市资料已变化，请重新选择。")
+        copy = dict(rows[index],currency="USD",**{k:selection[k] for k in ("ticker","listing_exchange","security_type")})
+        if any(r["ticker"]==copy["ticker"] and n!=index for n,r in enumerate(rows)):
+            raise ValueError("已有相同代码，请先核对原名单中的证券。")
+        rows[index] = copy
+        out = io.StringIO()
+        writer = csv.DictWriter(out,fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+        saved = import_snapshot(conn,out.getvalue().encode(),complete=True,source_id=source)
+        if saved["state"]=="candidate" and saved["reason"]==_REMOVAL:
+            saved = accept_candidate(conn,saved["id"])
+        if saved["state"]!="active":
+            raise ValueError("名单有其他需要核对的变更，请刷新后再试。")
+        return saved
 
 
 def accept_candidate(conn, snapshot_id):

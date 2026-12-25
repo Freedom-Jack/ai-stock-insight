@@ -2,6 +2,7 @@
 {% set path = '/research/jobs/' ~ job.id ~ '/reviews/' %}
 {% if rule %}
 <h4>复查条件 · {{ {'active':'监控中','expired':'已到期','stopped':'已停用'}[rule.state] }}</h4>
+{% if rule.validation %}<p>静默验证 · 记录自然样本，不另发投资提醒。</p>{% endif %}
 <p>{{ '下份 10-Q / 10-K（CIK ' ~ rule.issuer_cik ~ '）' if rule.kind == 'periodic_filing' else '到期复查' }} · 截至 {{ rule.due_at }}</p>
 <p>方法 {{ rule.method_version }} · 失效判据 {{ rule.invalidation }}</p>
 {% if rule.stop_reason %}<p>停用原因 · {{ rule.stop_reason }}</p>{% endif %}
@@ -22,7 +23,7 @@
 <details><summary>设置后续复查</summary><form method="post" action="{{ path }}confirm">{{ token() }}
 <label>触发条件<select name="kind">{% if case.issuer_cik and job.result.conclusion_level != 'scenario_only' %}<option value="periodic_filing">该发行人发布新 10-Q 或 10-K</option>{% endif %}<option value="deadline">仅在到期时复查</option></select></label>
 <label>到期时间（含时区）<input required name="due_at" placeholder="2027-03-01T16:00:00-05:00"></label>
-<label>方法版本<input required name="method_version" maxlength="120" value="{{ job.result.preflight.projection.method if job.result.preflight.projection else 'v1' }}"></label>
+<label>方法版本<input required name="method_version" maxlength="120" value="{{ job.result.preflight.method.version if job.result.preflight.method else (job.result.preflight.projection.method if job.result.preflight.projection else 'v1') }}"></label>
 <label>什么变化会使条件失效？<input required name="invalidation" maxlength="3000" value="{{ job.result.preflight.falsifier }}"></label>
 <button>确认复查条件</button></form></details>
 {% endif %}

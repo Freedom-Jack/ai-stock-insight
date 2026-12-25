@@ -13,13 +13,13 @@ from pathlib import Path
 from threading import Event, Thread
 from urllib.parse import parse_qsl, quote, urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import api, assistant_events, assistant_mcp, backup, config, db, evidence, monitor_stream, ownership, portfolio, research, reviews, routing, universe
+from . import api, assistant_events, assistant_mcp, backup, config, continuity, db, evidence, monitor_stream, ownership, portfolio, research, reviews, routing, universe
 
 
 def _same(left, right):
@@ -41,13 +41,10 @@ def application(path, port, login_code, *, csrf=None):
     host = f"127.0.0.1:{port}"
     origins = {"http://" + host}
     hosts = {host}
-    public_origin = os.environ.get("STOCKINSIGHT_WEB_ORIGIN")
+    public_origin = config.web_origin()
     if public_origin:
-        parsed = urlsplit(public_origin)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
-            raise ValueError("Set STOCKINSIGHT_WEB_ORIGIN to one HTTPS origin.")
         origins.add(public_origin)
-        hosts.add(parsed.netloc)
+        hosts.add(urlsplit(public_origin).netloc)
     basic = "Basic " + base64.b64encode(f"research:{login_code}".encode()).decode()
     templates = Jinja2Templates(directory=Path(__file__).with_name("templates"))
     backup_root = path.parent.with_name(path.parent.name + "-backups")
@@ -220,21 +217,6 @@ def application(path, port, login_code, *, csrf=None):
         with closing(db.connect(path)) as conn:
             return page(req, "Watchlists", lists=universe.watchlist(conn)["watchlists"])
 
-    @app.post("/watchlists/import")
-    async def import_list(req: Request):
-        form = await fields(req)
-        with closing(db.connect(path)) as conn:
-            universe.import_snapshot(conn, form.get("csv", "").encode(), source_id=form.get("source") or "personal",
-                complete=form.get("complete") == "yes", name=form.get("name") or None)
-        return _see("/watchlists")
-
-    @app.post("/watchlists/{snapshot_id}/accept")
-    async def accept_list(req: Request, snapshot_id: str):
-        await fields(req)
-        with closing(db.connect(path)) as conn:
-            universe.accept_candidate(conn, snapshot_id)
-        return _see("/watchlists")
-
     @app.get("/portfolio")
     def portfolios(req: Request, unlock: bool = False):
         if unlock:
@@ -320,26 +302,57 @@ def application(path, port, login_code, *, csrf=None):
         return page(req, "Portfolio", report=portfolio.read_report(path.parent / "portfolio", ref))
 
     @app.get("/status")
-    def status(req: Request, restored: str = ""):
+    def status(req: Request, restored: str = "", before: int | None = Query(None,ge=1,lt=2**63), pending_only: bool = False):
         with closing(db.connect(path)) as conn:
-            board = monitor_stream.dashboard(conn)
+            conn.execute("BEGIN")
+            board = monitor_stream.dashboard(conn,before=before,pending_only=pending_only)
+            board["audit"] = monitor_stream.news_screen.audit(conn,db.now())
+            if board.get("continuity"):
+                board["latest_triage"] = continuity.latest_triage(conn,board["continuity"]["since"],db.now())
+            from . import splits
+            board["split_checks"] = splits.checks(conn,db.now())
         snapshots = sorted((p.name for p in backup_root.glob("*") if re.fullmatch(r"[0-9]{8}T[0-9]{12}Z", p.name)), reverse=True)
         worker = getattr(app.state, "worker", None)
+        main_key = config.secret(path.parent, "mcp")
+        worker_key = os.getenv("STOCKINSIGHT_WORKER_KEY")
         return page(req, "Status", board=board, snapshots=snapshots,
             restored=restored, running=bool(worker and worker.is_alive()),
-            mcp_ready=bool(config.secret(path.parent, "mcp")))
+            dot_phase=getattr(app.state, "dot_phase", None), dot_error=getattr(app.state, "dot_error", None),
+            dot_last_ok=getattr(app.state,"dot_last_ok",None),
+            before=before,pending_only=pending_only,worker_separate=bool(worker_key),
+            report_links=bool(config.report_origin()),notification_instructions=assistant_mcp.MAIN_INSTRUCTIONS,
+            key_conflict=bool(worker_key and _same(main_key,worker_key)),mcp_ready=bool(main_key))
+
+    @app.post("/status/feedback")
+    async def feedback(req: Request):
+        form = await fields(req)
+        with closing(db.connect(path)) as conn:
+            continuity.feedback(conn, form.get("report_id"), form.get("outcome"))
+        return _see("/status#trial")
 
     @app.post("/status/receipts")
-    async def record_receipt(req: Request):
+    async def record_receipt(req: Request, before: int | None = Query(None,ge=1,lt=2**63), pending_only: bool = False):
         import sqlite3
         form = await fields(req)
         with closing(db.connect(path)) as conn:
             try:
-                assistant_events.record_receipt(conn, form.get("event_id"), form.get("surface"),
-                    form.get("reference"), outcome=form.get("outcome"))
+                target = form.get("event_id")
+                if "seen" in form:
+                    surface = form["seen"]
+                    if (surface not in ("main_assistant","phone_lock_screen")
+                            or any(k in form for k in ("surface","outcome","reference"))):
+                        raise ValueError("请分别确认主聊天和锁屏上的实际观察。")
+                    assistant_events.record_receipt(conn,target,surface,
+                        "用户在工作台对照本份报告，确认已看到。按实际点击时间登记。")
+                else:
+                    assistant_events.record_receipt(conn,target,form.get("surface"),
+                        form.get("reference"),outcome=form.get("outcome"))
             except sqlite3.IntegrityError:
                 raise ValueError("Choose an existing delivery event.") from None
-        return _see("/status")
+        query = "pending_only=" + str(int(pending_only))
+        if before is not None:
+            query += "&before=" + str(before)
+        return _see("/status?" + query + "#inbox")
 
     @app.post("/status/backup")
     async def save(req: Request):

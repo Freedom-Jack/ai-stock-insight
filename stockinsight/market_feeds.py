@@ -63,7 +63,7 @@ class SourceError(ValueError):
         super().__init__(f"Market data HTTP {status}.")
 
 
-def request(url, params, headers):
+def request(url, params, headers, *, json_body=None):
     target = urlsplit(url)
     con = http.client.HTTPSConnection(target.hostname,timeout=8)
     try:
@@ -71,7 +71,11 @@ def request(url, params, headers):
         path = target.path + ("?" + target.query if target.query else "")
         if query:
             path += ("&" if target.query else "?") + query
-        con.request("GET",path,headers={"User-Agent":"StockInsight/2",**headers})
+        headers = {"User-Agent":"StockInsight/2",**headers}
+        if json_body is not None:
+            con.request("POST", path, json.dumps(json_body), {**headers, "Content-Type":"application/json"})
+        else:
+            con.request("GET",path,headers=headers)
         response = con.getresponse()
         if response.status != 200:
             raise SourceError(response.status)
