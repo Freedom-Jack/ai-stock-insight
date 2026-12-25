@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 if __package__:
     from . import release_source
@@ -138,9 +138,14 @@ class Host:
             return
         # SQLite's online backup keeps the current scheduler available even on
         # slow disks. A failed backup must not interrupt an otherwise healthy app.
-        app = self.slot(old or name)
+        app = self.slot(name if self.args.once else old or name)
         subprocess.run([interpreter(app), "-EsB", "-m", "stockinsight", "checkpoint"],
                        cwd=app, env=self.env, check=True, timeout=1800, **HIDDEN)
+        if self.args.once:
+            # Prepare while an existing unmanaged service still owns the workspace.
+            self.save("prepared", staged=name, workspace=str(self.args.workspace),
+                      prepared=datetime.now(UTC).isoformat())
+            return
         if self.done.is_set() or self.child is not None and self.child.poll() is not None:
             return
         self.stop()
@@ -189,9 +194,20 @@ class Host:
 
     def run(self):
         current = self.state.get("current")
-        if self.args.role == "active" and current:
-            self.check(self.slot(current))
-            self.start(current)  # availability never depends on GitHub on a cold restart
+        if self.args.role == "active" and not self.args.once:
+            if self.state.get("phase") == "prepared":
+                age = datetime.now(UTC) - datetime.fromisoformat(self.state["prepared"])
+                if (self.state["workspace"] != str(self.args.workspace)
+                        or not timedelta() <= age < timedelta(hours=1)):
+                    raise RuntimeError("Run --once again with the intended workspace before handover.")
+                name = self.state["staged"]
+                self.check(self.slot(name))
+                self.start(name)
+                self.save("current", current=name, previous=current, staged=None, blocked=None,
+                          prepared=None, workspace=None)
+            elif current:
+                self.check(self.slot(current))
+                self.start(current)  # offline cold start
         while not self.done.is_set():
             try:
                 self.prune()
@@ -203,7 +219,7 @@ class Host:
                 if (self.child is None and self.args.role == "active") or self.args.once:
                     raise
             if self.args.once:
-                return 0 if self.state["phase"] in ("current", "staged") else 1
+                return 0 if self.state["phase"] in ("current", "staged", "prepared") else 1
             if self.child is None and self.args.role == "active":
                 raise RuntimeError("No compatible initial release.")
             for _ in range(900):
@@ -221,12 +237,12 @@ def main():
     parser.add_argument("--workspace", type=Path, help="Existing private v1 workspace, only for active")
     parser.add_argument("--extra", action="append", default=[], choices=("filings", "fiscal", "history", "semantic"))
     parser.add_argument("--tray", action="store_true", help="Windows active with the tray and optional Dot tunnel")
-    parser.add_argument("--once", action="store_true", help="Check and stage once, standby only")
+    parser.add_argument("--once", action="store_true", help="Stage only. Active also checkpoints before handover.")
     args = parser.parse_args()
     if args.tray and (os.name != "nt" or args.role != "active"):
         parser.error("--tray requires a Windows active host.")
-    if args.role == "active" and (args.once or not args.workspace):
-        parser.error("An active host needs --workspace and continuous supervision.")
+    if args.role == "active" and not args.workspace:
+        parser.error("An active host needs --workspace.")
     if args.role == "standby" and args.workspace:
         parser.error("Do not give the standby access to a workspace.")
     args.root = args.root.resolve()

@@ -21,10 +21,10 @@ Linux 部署使用专用的非 root `stockinsight` 账号。在 `/opt/stockinsig
 1. 在 GitHub 仓库 Settings → General → Releases 启用不可变发布，再把 Actions 仓库变量 `STOCKINSIGHT_RELEASES` 设为 `true`。推到 `main` 后，Windows 和 Linux 测试、前端重建和包预检需全部通过。仅发布仍位于主线顶端的提交。发布标签、包和清单可按提交追溯。将变量改为 `false` 可暂停后续发布。
 2. 安装 CPython 3.14 和 uv，把可信提交中的 [release_host.py](../ops/release_host.py) 和 [release_source.py](../ops/release_source.py) 放在开发目录外同一专用私有目录。固定这两个引导文件，协议变更时人工更新。以下 `ROOT` 是当前账号专有的安装目录，`DATA` 是已初始化的独立 v1 工作区，均用绝对路径。私有仓库才需给管理器设置只读 `STOCKINSIGHT_RELEASE_TOKEN`。
 3. 先用 `python -IB ROOT/release_host.py --root ROOT --role standby --once` 下载并预检。按部署需要追加 `--extra semantic --extra filings --extra fiscal --extra history`，两步保持一致。去掉 `--once` 即持续更新备用机。备用机不带工作区，不监听端口，不接管调度。
-4. 停旧主机后用 `python -IB ROOT/release_host.py --root ROOT --role active --workspace DATA` 接管。Windows 登录快捷方式用基础解释器 `pythonw.exe` 加同样参数及 `--tray`，原账号已启用隧道时将已核验的客户端放在 `ROOT/tunnel-client.exe` 或设 `STOCKINSIGHT_TUNNEL_CLIENT`。Linux 在原 systemd 单元替换 ExecStart，安装目录放在 StateDirectory 内。首次接管须能访问发布源。跨机迁移时先停旧端，另行交接数据、凭据、私有入口及订阅，确认成功后旧端改为备用，不共享 SQLite 文件。
+4. 从源码模式转为托管时，旧服务保持在线，执行 `python -IB ROOT/release_host.py --root ROOT --role active --workspace DATA --once` 做兼容性检查和在线检查点。等 `state.json` 显示 `prepared`，一小时内正常退出旧服务，去掉 `--once` 用同一工作区接管。超时则重新准备。Windows 登录快捷方式用基础解释器 `pythonw.exe` 加同样参数及 `--tray`，原账号已启用隧道时将已核验的客户端放在 `ROOT/tunnel-client.exe` 或设 `STOCKINSIGHT_TUNNEL_CLIENT`。Linux 在原 systemd 单元替换 ExecStart，安装目录放在 StateDirectory 内。准备阶段须能访问发布源。跨机迁移时先停旧端，另行交接数据、凭据、私有入口及订阅，确认成功后旧端改为备用，不共享 SQLite 文件。
 5. 在 [Status → 版本与连接](http://127.0.0.1:8765/status#release) 看实际构建、本次启动后 Main 读取和最近核验的正式版。每 15 分钟检查，超过 35 分钟未确认一致时不再显示同步。备用机看 `ROOT/state.json`。已安装版本可离线重启。管理命令及定时备份使用其中 `current` 指向的版本下 `app` 目录及其独立虚拟环境。
 
-只切换兼容的正式版。先校验清单、归档、数据库版本与迁移校验和，预检工作台和 MCP，利用 SQLite 在线备份创建并核验检查点，再停旧服务。首次接管需预留检查点时间。新版本的本地 MCP 路由、分流和投递循环启动后才确认切换。失败时回到上一版程序并暂停该故障提交，等待修复版。回退不重放数据或回执。数据库或协议不兼容时保留旧版，人工评估迁移。隧道、实际报告读取、主聊天及手机送达另行核实。
+只切换兼容的正式版。先校验清单、归档、数据库版本与迁移校验和，预检工作台和 MCP，利用 SQLite 在线备份创建并核验检查点，再停旧服务。已配置 Main 时还需通过鉴权后的 MCP 工具列表检查。分流和投递循环成功运行后才能确认切换。首次接管失败时检查日志并沿用备用启动入口。后续自动升级失败时回到上一版程序并暂停该故障提交，等待修复版。回退不重放数据或回执。数据库或协议不兼容时保留旧版，人工评估迁移。隧道、实际报告读取、主聊天及手机送达另行核实。
 
 ## 开发与测试
 

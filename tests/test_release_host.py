@@ -2,6 +2,7 @@
 from argparse import Namespace
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -103,6 +104,26 @@ class HostTests(unittest.TestCase):
             self.assertEqual(host.Host(self.args).state["current"], new)
             self.assertEqual(self.host.state["previous"], self.old)
 
+    def test_handover_checkpoints_online_and_only_boots_prepared_version(self):
+        self.args.once = True
+        new = self.install(release(2))
+        with patch.object(self.host, "stage", return_value=new), patch.object(self.host, "start") as start, \
+                patch.object(host.subprocess, "run") as checkpoint:
+            self.assertEqual(self.host.run(), 0)
+            start.assert_not_called()
+            checkpoint.assert_called_once()
+            self.assertEqual(self.host.state["phase"], "prepared")
+        self.args.once = False
+        active = host.Host(self.args)
+        active.args.workspace = self.args.root / "wrong"
+        with self.assertRaises(RuntimeError):
+            active.run()
+        active.args.workspace = self.args.root / "test-db"
+        with patch.object(active, "check"), patch.object(active, "start", side_effect=lambda _: active.done.set()) as start:
+            active.run()
+            start.assert_called_once_with(new)
+            self.assertEqual(active.state["current"], new)
+
     def test_failed_checkpoint_does_not_stop_prior_release(self):
         with patch.object(self.host,"start") as start, patch.object(self.host,"stop") as stop, \
                 patch.object(host.subprocess,"run",side_effect=OSError):
@@ -163,9 +184,17 @@ class HostTests(unittest.TestCase):
             sock.bind(("127.0.0.1",0))
             port = sock.getsockname()[1]
         program = """
-import sys
-from stockinsight import config, continuity, db, monitor_stream
+import os, sys, threading
+from stockinsight import assistant_mcp, config, continuity, db, monitor_stream
 from stockinsight.__main__ import create_server
+rpc = assistant_mcp.rpc
+def probe(*args, **kwargs):
+    # A blocking Windows CRT read holds the descriptor lock. The MCP worker
+    # must be able to acquire it while the supervisor still owns the pipe.
+    assert threading.current_thread() is not threading.main_thread()
+    os.close(os.dup(0))
+    return rpc(*args, **kwargs)
+assistant_mcp.rpc = probe
 def simulate(path, stop):
     conn = db.connect(path)
     continuity.start_lanes(conn, db.now())
@@ -177,21 +206,34 @@ monitor_stream.run_foreground = simulate
 create_server(config.data_dir(), int(sys.argv[1])).run()
 """
         ready = self.args.root / "ready"
-        env = dict(self.host.env, STOCKINSIGHT_RELEASE_READY=str(ready), STOCKINSIGHT_WEB_PASSWORD="test-only")
+        env = dict(self.host.build_env, STOCKINSIGHT_DATA_DIR=str(self.args.workspace),
+                   STOCKINSIGHT_RELEASE_READY=str(ready), STOCKINSIGHT_WEB_PASSWORD="test-only",
+                   STOCKINSIGHT_MCP_KEY="test-main")
         with subprocess.Popen([sys.executable,"-EsB","-c",program,str(port)],
                               env=env,stdin=subprocess.PIPE,stderr=subprocess.PIPE) as child:
             try:
-                for _ in range(100):
+                for _ in range(600):
                     if ready.is_file() or child.poll() is not None:
                         break
                     try:
                         child.wait(timeout=.1)
                     except subprocess.TimeoutExpired:
                         pass
+                # Repeat the authenticated probe with the parent pipe still open.
+                if not ready.is_file():
+                    child.stdin.close()
+                    child.wait(timeout=15)
+                    self.fail(f"Managed service did not become ready: {child.stderr.read()!r}")
+                with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+                    client.request("POST", "/mcp", json.dumps({"jsonrpc":"2.0", "id":1, "method":"tools/list"}),
+                                   {"Content-Type":"application/json", "X-StockInsight-Key":"test-main"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    tools = json.loads(response.read())["result"]["tools"]
+                    self.assertIn("get_alert", {tool["name"] for tool in tools})
                 child.stdin.close()
                 child.wait(timeout=15)
-                self.assertTrue(ready.is_file(), child.stderr.read())
-                self.assertEqual(child.returncode, 0)
+                self.assertEqual(child.returncode, 0, child.stderr.read())
             finally:
                 if child.poll() is None:
                     child.kill()

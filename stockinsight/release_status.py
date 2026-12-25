@@ -77,6 +77,24 @@ def preflight():
                 dot._client()
 
 
+def _mcp_ready(port, directory):
+    """Probe a real thread-pool request when Main is configured, without fetching a report."""
+    import http.client
+    from contextlib import closing
+    from . import config
+
+    key = config.secret(directory, "mcp")
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+        if not key:
+            client.request("GET", "/mcp")
+            return client.getresponse().status == 405
+        client.request("POST", "/mcp", json.dumps({"jsonrpc":"2.0", "id":1, "method":"tools/list"}),
+                       {"Content-Type":"application/json", "X-StockInsight-Key":key})
+        response = client.getresponse()
+        return response.status == 200 and any(t["name"] == "get_alert"
+            for t in json.loads(response.read())["result"]["tools"])
+
+
 def supervise(server, path):
     """The parent owns stdin. Signal readiness only after this boot's local checks."""
     import http.client
@@ -115,12 +133,10 @@ def supervise(server, path):
                         (_STARTED,)).fetchone()[0]
                 if count != 2:
                     continue
-                with closing(http.client.HTTPConnection("127.0.0.1", server.config.port, timeout=2)) as client:
-                    client.request("GET", "/mcp")
-                    if client.getresponse().status == 405:
-                        Path(marker).touch(exist_ok=False)
-                        return
-            except (OSError, sqlite3.Error, http.client.HTTPException):
+                if _mcp_ready(server.config.port, path.parent):
+                    Path(marker).touch(exist_ok=False)
+                    return
+            except (OSError, sqlite3.Error, http.client.HTTPException, ValueError, KeyError, TypeError):
                 continue
 
     threading.Thread(target=shutdown, daemon=True).start()
