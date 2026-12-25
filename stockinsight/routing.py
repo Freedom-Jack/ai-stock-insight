@@ -204,7 +204,7 @@ def _news_schema(*, review=False):
 
 
 def digest_times():
-    values = os.getenv("STOCKINSIGHT_DIGEST_TIMES","08:30,16:15").split(",")
+    values = (os.getenv("STOCKINSIGHT_DIGEST_TIMES") or "09:00").split(",")
     try:
         slots = {datetime.strptime(value.strip(),"%H:%M").time() for value in values}
     except ValueError as exc:
@@ -213,9 +213,11 @@ def digest_times():
 
 
 def next_digest(stamp, minutes=None):
-    interval = minutes or os.getenv("STOCKINSIGHT_DIGEST_INTERVAL_MINUTES")
-    if interval or not os.getenv("STOCKINSIGHT_DIGEST_TIMES"):
-        minutes = int(interval or 60)
+    """An explicit interval takes priority. Daily times use the New York clock, including weekends."""
+    stamp = instant(stamp)
+    interval = minutes if minutes is not None else os.getenv("STOCKINSIGHT_DIGEST_INTERVAL_MINUTES")
+    if interval not in (None, ""):
+        minutes = int(interval)
         if not 1 <= minutes <= 10080:
             raise ValueError("Digest interval must be 1 to 10080 minutes.")
         clock = datetime.fromisoformat(stamp)
@@ -223,11 +225,11 @@ def next_digest(stamp, minutes=None):
         boundary = (int(clock.timestamp()) // seconds + 1) * seconds
         return instant(datetime.fromtimestamp(boundary,clock.tzinfo).isoformat())
     local = datetime.fromisoformat(stamp).astimezone(ZoneInfo("America/New_York"))
-    for days in (0,1):
-        for t in digest_times():
-            when = datetime.combine(local.date()+timedelta(days=days),t,local.tzinfo)
-            if when>local:
-                return instant(when.isoformat())
+    slots = digest_times()
+    # Compare instants, not repeated wall times on the autumn clock change.
+    candidates = (datetime.combine(local.date() + timedelta(days=days), slot, local.tzinfo)
+                  for days in (0, 1) for slot in slots)
+    return min(due for due in (instant(t.isoformat()) for t in candidates) if due > stamp)
 
 
 def admission(db, source, item, listings, decision, stamp):
@@ -1140,6 +1142,7 @@ def latency(db,stamp):
     rows = db.execute("""SELECT e.source_id,e.lane,coalesce(a.tier,e.tier) AS tier,e.published_at,e.updated_at,e.received_at,t.state,
         t.created_at AS queued,t.first_claimed_at,a.created_at AS decision,json_extract(a.body,'$.evidence_status') AS basis,
         o.created_at AS inbox_at,o.first_fetched_at,o.fully_fetched_at,
+        CASE WHEN a.recovery IS NULL THEN a.due_at END AS digest_due,
         (SELECT min(d.accepted_at) FROM deliveries d WHERE d.event_id=o.id) AS callback_at,
         (SELECT min(r.observed_at) FROM delivery_receipts r WHERE r.event_id=o.id AND r.outcome='observed'
          AND r.surface IN ('main_assistant','main_dot')) AS main_at,
@@ -1157,7 +1160,8 @@ def latency(db,stamp):
         key = row["source_id"],row["lane"],row["tier"]
         group = groups.setdefault(key,dict(source=key[0],lane=key[1],tier=key[2],editions=0,
                                            awaiting_decision=0,oldest_wait_seconds=None,expired_unreviewed=0,
-                                           source_only=0,within_target=0,late=0,overdue_unconfirmed=0,awaiting_delivery=0,stages={}))
+                                           source_only=0,within_target=0,late=0,overdue_unconfirmed=0,awaiting_delivery=0,
+                                           digest_not_due=0,digest_overdue=0,stages={}))
         group["editions"] += 1
         group["source_only"] += row["basis"]=="source_only"
         if not row["decision"] and row["lane"] in ("fast","batch"):
@@ -1196,6 +1200,9 @@ def latency(db,stamp):
             metric["mean_seconds"] = mean+(seconds-mean)/metric["samples"]
             metric["max_seconds"] = max(metric["max_seconds"] or 0,seconds)
         if row["tier"] in (1,2):
+            # Keep the fixed publication-to-chat reference separate from the saved digest schedule.
+            if row["tier"]==2 and row["digest_due"] and not (row["inbox_at"] and row["inbox_at"]<=stamp):
+                group["digest_not_due" if row["digest_due"]>stamp else "digest_overdue"] += 1
             target = 1800 if row["tier"]==1 else 7200
             if not delivery:
                 group["awaiting_delivery"] += 1

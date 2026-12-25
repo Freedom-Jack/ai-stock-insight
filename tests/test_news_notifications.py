@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from stockinsight import agent_tasks, assistant_mcp, config, continuity, db, monitor_feeds, monitor_stream, preferences, routing, web, workbench
+from stockinsight import agent_tasks, assistant_mcp, config, continuity, db, monitor_feeds, monitor_stream, preferences, release_status, routing, web, workbench
 
 
 ORIGIN = "https://desk.example.org"
@@ -93,8 +93,14 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(json.loads(payload),{"alert_id":ident})
         msg = self.call("get_alert",**json.loads(payload),view="brief")
         self.assertEqual(msg,self.call("get_alert",alert_id=ident,view="brief"))
-        self.assertEqual(msg["notification"].splitlines(),[PROPOSAL["title"],"公告只披露了初步安排。",
+        self.assertEqual(msg["notification"].splitlines(),["【快讯】"+PROPOSAL["title"],"公告只披露了初步安排。",
             "投资判断　"+PROPOSAL["impact"],"下一步　正式条款明确适用范围后，核对实际税率。"])
+        legacy = self.call("get_alert",alert_id=ident)
+        self.assertEqual(legacy["contract_version"],release_status.CONTRACT)
+        self.assertEqual(legacy["notification"],msg["notification"])
+        self.assertEqual(legacy["delivery_rule"],msg["delivery_rule"])
+        self.assertIn("正文不展示",legacy["delivery_rule"])
+        self.assertIn("sources",legacy)
         self.assertEqual(msg["detail_url"],ORIGIN+"/monitor?report="+ident)
         self.assertNotIn("G20",json.dumps(msg))
         self.assertNotIn("sources",msg)
@@ -104,7 +110,8 @@ class NotificationTests(unittest.TestCase):
                     push=dict(reason="correction"))
         latest, = self.call("list_reports",after=envelope["cursor"])["items"]
         revision = self.call("get_alert",alert_id=latest["alert_id"],view="brief")
-        self.assertEqual(revision["notification"],"美越推迟签署贸易协议")
+        self.assertEqual(revision["notification"],"【快讯】更正　美越推迟签署贸易协议")
+        self.assertEqual(revision["related_report"],ident)
         self.assertNotEqual(revision["detail_url"],msg["detail_url"])
         # ASGI transport only. Do not start the foreground scheduler.
         client = self.enterContext(closing(TestClient(web.application(path,9876,"test"),base_url=ORIGIN)))
@@ -166,6 +173,8 @@ class NotificationTests(unittest.TestCase):
         self.assertCountEqual([m["push_reason"] for m in digest["items"]],["judgment","milestone"])
         self.assertEqual(digest["event_count"],2)
         self.assertTrue(all(" · " in m["notification"] and "\n" not in m["notification"] for m in digest["items"]))
+        self.assertEqual(digest["notification"].splitlines(),["【投资早报】2024-07-31（美东）",
+            *(m["notification"] for m in digest["items"])])
         self.assertEqual(len(self.call("list_reports")["items"]),3)
         saved = [json.loads(r[0]) for r in self.c.execute("SELECT body FROM analysis_reports WHERE kind='analysis'")]
         self.assertEqual({r["headline"]:r["tier"] for r in saved},{s[0]:s[3] for s in signals})
@@ -407,11 +416,82 @@ class NotificationTests(unittest.TestCase):
         last = self.call("read_report_page",ident=summary,offset=first["next_offset"],view="brief")
         self.assertEqual((first["total"],last["next_offset"],last["unreviewed"],last["unverified_count"]),(27,None,3,1))
         self.assertEqual(first["detail_url"],last["detail_url"])
+        self.assertTrue(first["notification"].startswith("【快讯】断档补报　2024-07-31 14:00 至 2024-07-31 15:00（美东）"))
+        self.assertIn("3 项未研判，1 个时段的覆盖待核实",first["notification"])
+        self.assertIsNone(last["notification"])  # Needs the legacy member, never drop it silently.
+        self.assertNotIn("header",last)
         self.assertEqual([r["report_id"] for r in first["items"]+last["items"]],ids)
         change, legacy = last["items"]
         self.assertEqual(change["notification"],"第25项变化 · 适用范围未定。")
         self.assertIsNone(legacy["notification"])
         self.assertEqual(legacy["headline"],"Legacy notice")
+
+    def test_digest_header_only_on_first_page_uses_frozen_eastern_date(self):
+        stamp = db.instant("2024-12-01T04:30:00Z")
+        with db.write(self.c):
+            ids = [routing._save(self.c,dict(headline="Details",evidence_status="assistant_analysis",
+                brief=dict(title=f"第{i}项变化")),"analysis",2,stamp)["alert_id"] for i in range(26)]
+            ident = routing._save(self.c,dict(report_ids=ids),"digest",2,stamp)["alert_id"]
+        for args in ({},{"view":"brief"}):
+            first = self.call("get_alert",alert_id=ident,**args)
+            last = self.call("read_report_page",ident=ident,offset=first["next_offset"],**args)
+            self.assertEqual(first["notification"].splitlines()+last["notification"].splitlines(),
+                ["【投资早报】2024-11-30（美东）",*(f"第{i}项变化" for i in range(26))])
+            self.assertEqual(first["detail_url"],ORIGIN+"/monitor?report="+ident)
+        self.assertEqual({r[0] for r in self.c.execute(
+            "SELECT operation FROM assistant_activity WHERE operation LIKE 'report_view:%'")},
+            {"report_view:full","report_view:brief"})
+        self.assertFalse(self.c.execute("SELECT 1 FROM delivery_receipts").fetchone())
+
+    def test_health_and_empty_catchup_keep_their_meaning(self):
+        with db.write(self.c):
+            routing.health_alert(self.c,"private_source_code",self.stamp)
+            health = self.c.execute("SELECT id FROM analysis_reports WHERE kind='health'").fetchone()[0]
+            gap = routing._save(self.c,dict(report_ids=[],unreviewed=2,unverified_count=1),
+                "catch_up",2,self.stamp)["alert_id"]
+        fault = self.call("get_alert",alert_id=health)
+        self.assertTrue(fault["notification"].startswith("【快讯】监控故障"))
+        self.assertNotIn(fault["source"],fault["notification"])
+        self.assertIn("可能漏收",fault["notification"])
+        self.assertEqual(self.call("get_alert",alert_id=gap,view="brief")["notification"],
+            "【快讯】断档补报\n2 项未研判，1 个时段的覆盖待核实")
+
+    def test_display_only_strips_identifiers_and_decoration_in_every_field(self):
+        previous = "report_"+"a"*24
+        story = "5"*32
+        brief = dict(title=f"🔴【快讯】3M 与 BRK.B 拟调整 G20 供货！ Alert ID: {previous}",
+                     impact="毛利率或降 1.25 个百分点！ https://desk.example.org/monitor?report="+previous)
+        read = assessment("x")|dict(support="unconfirmed",fact=f"媒体称收入增 2.4% {story}.1",
+                                      trigger="等待公司确认。 task_foobar")
+        with db.write(self.c):
+            ident = routing._save(self.c,dict(brief=brief,investment=read,evidence_status="assistant_analysis",
+                story_id=story,related_report=previous,push=dict(reason="correction")),"analysis",1,self.stamp)["alert_id"]
+        legacy = self.call("get_alert",alert_id=ident)
+        self.assertEqual(legacy["brief"],brief)
+        self.assertEqual(legacy["investment"],read)
+        self.assertEqual(legacy["story_id"],story)
+        self.assertEqual(legacy["related_report"],previous)
+        self.assertEqual(legacy["alert_id"],ident)
+        self.assertEqual(legacy["notification"],"【快讯】更正　待核实　3M 与 BRK.B 拟调整 G20 供货\n"
+            "媒体称收入增 2.4%\n投资判断　毛利率或降 1.25 个百分点\n下一步　等待公司确认。")
+        self.assertEqual(self.call("get_alert",alert_id=ident,view="brief")["notification"],legacy["notification"])
+
+    def test_public_names_numbers_and_ordinary_words_survive_display_filter(self):
+        line = "C3.ai 与 3M 讨论 event ideas 和 source identification，BRK.B 下调 1.25%"
+        self.assertEqual(assistant_mcp._visible(line+" desk.example.org/details"),line)
+        self.assertEqual(assistant_mcp._visible(line+" desk.example.org"),line)
+        self.assertEqual(assistant_mcp._visible("方案见https://desk.example.org仍未生效"),"方案见仍未生效")
+        self.assertEqual(assistant_mcp._visible("来源 a"+"1"*31+".2 仍待确认"),"来源 仍待确认")
+        for key in ("title","impact","fact","trigger"):
+            with self.subTest(field=key):
+                brief,read = PROPOSAL.copy(),assessment("passage_abc")
+                (brief if key in brief else read)[key] = "🔴 report_hidden ！"
+                item = dict(brief=brief,investment=read,evidence_status="assistant_analysis",
+                            tier=1,push=dict(reason="correction"))
+                message = assistant_mcp._for_main(item,"alert","brief")
+                self.assertIsNone(message["notification"])
+                self.assertEqual(message["header"],"【快讯】")
+                self.assertTrue(message["requires_full"])
 
     def test_source_only_preserves_original_for_main(self):
         self.record("fed_monetary","Federal Reserve issues FOMC statement",
@@ -423,6 +503,7 @@ class NotificationTests(unittest.TestCase):
         msg = self.call("get_alert",alert_id=row["alert_id"],view="brief")
         self.assertEqual(msg["evidence_status"],"source_only")
         self.assertIsNone(msg["notification"])
+        self.assertEqual(msg["header"],"【快讯】")
         self.assertIn("maintain",msg["detail"])
         self.assertTrue(msg["detail_url"].endswith(row["alert_id"]))
 
@@ -455,6 +536,8 @@ class NotificationTests(unittest.TestCase):
             digest = self.call("get_alert",alert_id=envelope["alert_id"],view="brief")
         self.assertIsNone(digest["detail_url"])
         self.assertEqual(digest["kind"],"digest")
+        self.assertEqual(digest["header"],"【投资早报】2024-07-31（美东）")
+        self.assertIsNone(digest["notification"])
         member, = digest["items"]
         self.assertIsNone(member["notification"])
         self.assertIn("Unconfirmed",member["headline"])

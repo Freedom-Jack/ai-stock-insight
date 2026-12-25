@@ -108,10 +108,12 @@
 </ul></details>{% endif %}
 <details><summary>监控延迟 · 最近 24 小时进入研判的收件</summary>
 <p>每格为平均秒数及有效样本数，包含人工协助与补报。仅按主聊天实际观察计入送达。平台接受、读取与手机通知分别计时。</p>
-<div class="scroll"><table><thead><tr><th>来源 / 队列 / 级别</th><th>公开到采集</th><th>采集到领取</th><th>采集到首报或研判</th><th>到平台接受</th><th>到 Main 首次读取</th><th>到取全摘要</th><th>到主聊天观察</th><th>到手机通知</th><th>逾时待确认</th></tr></thead><tbody>
+<p>从公开到主聊天观察，T1 按 30 分钟、T2 按 2 小时（7200 秒）作固定比较。超过参考时间的记录可能仍在等下一份简报。简报默认每天美东 09:00，按各条保存的排期统计尚未入箱的版本。</p>
+<div class="scroll"><table><thead><tr><th>来源 / 队列 / 级别</th><th>公开到采集</th><th>采集到领取</th><th>采集到首报或研判</th><th>到平台接受</th><th>到 Main 首次读取</th><th>到取全摘要</th><th>到主聊天观察</th><th>到手机通知</th><th>超参考时间待确认</th><th>简报未入箱 · 未到期 / 已到期</th></tr></thead><tbody>
 {% for g in board.latency.groups %}<tr><td>{{ g.source }} / {{ g.lane }} / {{ g.tier or '—' }}</td>
-{% for k in ('publication_to_receipt','receipt_to_first_claim','receipt_to_decision','decision_to_callback','decision_to_main_fetch','decision_to_main_complete','decision_to_main_observation','decision_to_phone_observation') %}{% set m=g.stages.get(k) %}<td>{{ (m.mean_seconds|round(1)) if m and m.samples else '—' }} ({{ m.samples if m else 0 }})</td>{% endfor %}<td>{{ g.overdue_unconfirmed }}</td></tr>
-{% else %}<tr><td colspan="10">暂无进入研判的收件，初始化与直接归档另计。</td></tr>{% endfor %}</tbody></table></div></details>
+{% for k in ('publication_to_receipt','receipt_to_first_claim','receipt_to_decision','decision_to_callback','decision_to_main_fetch','decision_to_main_complete','decision_to_main_observation','decision_to_phone_observation') %}{% set m=g.stages.get(k) %}<td>{{ (m.mean_seconds|round(1)) if m and m.samples else '—' }} ({{ m.samples if m else 0 }})</td>{% endfor %}<td>{{ g.overdue_unconfirmed }}</td>
+<td>{% if g.tier == 2 %}{{ g.digest_not_due }} / {{ g.digest_overdue }}{% else %}—{% endif %}</td></tr>
+{% else %}<tr><td colspan="11">暂无进入研判的收件，初始化与直接归档另计。</td></tr>{% endfor %}</tbody></table></div></details>
 <details><summary>回调记录与终端回执</summary>{{ deliveries(board) }}
 {% if board.deliveries %}<form method="post" action="/status/receipts">{{ token() }}<label>核对平台任务<select name="event_id">{% for r in board.deliveries|unique(attribute='event_id') %}<option>{{ r.event_id }}</option>{% endfor %}</select></label>
 <input type="hidden" name="surface" value="scheduled_run"><label>结果<select name="outcome"><option value="observed">已看到</option><option value="not_received">未收到</option></select></label><label>观察依据<input required name="reference" maxlength="800"></label><button>保存任务回执</button></form>{% endif %}</details>

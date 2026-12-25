@@ -13,19 +13,24 @@ from . import backup, config, continuity, db, portfolio_cli, universe
 def create_server(folder, port):
     """Build the same loopback service for foreground and desktop hosts."""
     import uvicorn
+    from . import release_status
     from .web import application
 
     if not 1 <= port <= 65535:
         raise ValueError("Port must be between 1 and 65535.")
     path = folder / "research.sqlite3"
+    if release_status.BUILD:
+        release_status.check_workspace(path)
     with closing(db.connect(path)):
         pass
     web_key = config.secret(folder, "web", create=True)
-    return uvicorn.Server(uvicorn.Config(
+    server = uvicorn.Server(uvicorn.Config(
         application(path, port, web_key), host="127.0.0.1", port=port,
         proxy_headers=False, access_log=False, server_header=False,
         use_colors=bool(sys.stdout and sys.stdout.isatty()),
     ))
+    release_status.supervise(server, path)
+    return server
 
 
 def main(argv=None):

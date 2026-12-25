@@ -1,0 +1,101 @@
+name: Stock Insight release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          require-checksums: true
+          enable-cache: false
+      - run: uv sync --locked --python 3.14 --all-extras --group test
+      - name: Run isolated suite
+        env:
+          DEV_DATA_ROOT: ${{ runner.temp }}
+        run: uv run --no-sync --python 3.14 python -B -m tests
+      - name: Verify checked-in frontend
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          git diff --exit-code HEAD -- stockinsight/static
+          test -z "$(git ls-files --others -- stockinsight/static)"
+      - name: Smoke-test the unpacked server
+        if: runner.os == 'Linux'
+        run: |
+          py="$GITHUB_WORKSPACE/.venv/bin/python"
+          "$py" -B -m ops.build_release --commit "$GITHUB_SHA" --sequence "$GITHUB_RUN_NUMBER" \
+            --output "$RUNNER_TEMP/release"
+          "$py" -B -m zipfile -e "$RUNNER_TEMP/release/stock-insight.zip" "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          "$py" -B -c 'from stockinsight.release_status import preflight; preflight()'
+
+  publish:
+    needs: test
+    if: vars.STOCKINSIGHT_RELEASES == 'true'
+    concurrency:
+      group: stock-insight-release
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - name: Package committed files
+        run: |
+          python -B -m ops.build_release --commit "$GITHUB_SHA" --sequence "$GITHUB_RUN_NUMBER" \
+            --output "$RUNNER_TEMP/release"
+      - name: Verify draft assets before immutable publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          tag="stock-insight-$GITHUB_RUN_NUMBER-${GITHUB_SHA:0:12}"
+          check_main() {
+            test "$(gh api "$repo/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          }
+          check_main
+          gh api --paginate --slurp "$repo/tags?per_page=100" |
+            jq -e --argjson seq "$GITHUB_RUN_NUMBER" '
+              [.[][] | .name | capture("^stock-insight-(?<n>[0-9]+)-[0-9a-f]{12}$") | .n | tonumber]
+              | all(. < $seq)'
+
+          id=$(gh api "$repo/releases" -F draft=true -f tag_name="$tag" -f name="$tag" \
+            -f target_commitish="$GITHUB_SHA" --jq '.id')
+          release="$repo/releases/$id"
+          cd "$RUNNER_TEMP/release"
+          gh release upload "$tag" stock-insight.zip stock-insight.json --repo "$GITHUB_REPOSITORY"
+          gh api "$release" | jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" \
+            --arg zip "sha256:$(sha256sum stock-insight.zip | cut -d' ' -f1)" \
+            --arg manifest "sha256:$(sha256sum stock-insight.json | cut -d' ' -f1)" '
+              .draft and .tag_name == $tag and .target_commitish == $sha and
+              (.assets | length == 2 and all(.state == "uploaded") and
+                any(.name == "stock-insight.zip" and .digest == $zip) and
+                any(.name == "stock-insight.json" and .digest == $manifest))'
+          check_main
+          gh api --method PATCH "$release" -F draft=false -f make_latest=true |
+            jq -e '.draft == false and .immutable == true'

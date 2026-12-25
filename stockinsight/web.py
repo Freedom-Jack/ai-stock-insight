@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import api, assistant_events, assistant_mcp, backup, config, continuity, db, evidence, monitor_stream, ownership, portfolio, research, reviews, routing, universe
+from . import api, assistant_events, assistant_mcp, backup, config, continuity, db, evidence, monitor_stream, ownership, portfolio, release_status, research, reviews, routing, universe
 
 
 def _same(left, right):
@@ -306,6 +306,7 @@ def application(path, port, login_code, *, csrf=None):
         with closing(db.connect(path)) as conn:
             conn.execute("BEGIN")
             board = monitor_stream.dashboard(conn,before=before,pending_only=pending_only)
+            board["release"] = release_status.status(conn)
             board["audit"] = monitor_stream.news_screen.audit(conn,db.now())
             if board.get("continuity"):
                 board["latest_triage"] = continuity.latest_triage(conn,board["continuity"]["since"],db.now())

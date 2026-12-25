@@ -8,13 +8,23 @@
 
 Windows 工作区优先级依次为命令行 `--data-dir`、`STOCKINSIGHT_DATA_DIR`、`DEV_DATA_ROOT\projects\ai-stock-insight\v1`、`%LOCALAPPDATA%\StockInsight\v1`。使用 `DEV_DATA_ROOT` 时，该根目录须为可用的绝对路径。检测到旧位置已有工作库时会要求先迁移或明确指定数据目录。同机迁移须先停服务，原样迁移私有工作区并校验文件、权限和 SQLite 完整性，再启动并核对订阅。普通备份会重置订阅。
 
-Windows 登录自启沿用 `shell:startup` 中的 `Stock Insight.lnk`。快捷方式指向项目虚拟环境所用基础 Python 目录中的 `pythonw.exe`，参数为 `-I -B "<仓库绝对路径>\ops\windows\start-tray.pyw"`，起始位置为仓库根目录。重建虚拟环境后可用 `.\.venv\Scripts\python.exe -I -c "import sys; print(sys.base_prefix)"` 核对基础目录。托盘使用同一 v1 工作区和 `STOCKINSIGHT_DESK_PORT`（默认 8765）。双击已有快捷方式可立即启动，重复启动不会再开同端口的实例。
+源码模式的 Windows 登录自启沿用 `shell:startup` 中的 `Stock Insight.lnk`。快捷方式指向项目虚拟环境所用基础 Python 目录中的 `pythonw.exe`，参数为 `-I -B "<仓库绝对路径>\ops\windows\start-tray.pyw"`，起始位置为仓库根目录。重建虚拟环境后可用 `.\.venv\Scripts\python.exe -I -c "import sys; print(sys.base_prefix)"` 核对基础目录。托盘使用同一 v1 工作区和 `STOCKINSIGHT_DESK_PORT`（默认 8765）。双击已有快捷方式可立即启动，重复启动不会再开同端口的实例。
 
 左键图标打开工作台，右键可看运行状态、复制用户 `research` 的登录密码或退出并停止本机监控。登录启动时不自动打开浏览器。若图标不见，先检查通知区折叠菜单和快捷方式目标，确认没有实例后再用前台命令排查。恢复采集后还需单独核实助手订阅与交付。
 
 Linux 部署使用专用的非 root `stockinsight` 账号。在 `/opt/stockinsight` 检出仓库并运行 `uv sync --locked`。将 [systemd 单元](../ops/server_single_node/) 安装到 `/etc/systemd/system/`。按需把 `desk.env.example` 复制到 `/etc/stockinsight/desk.env`，仅允许管理员读取。执行 `systemctl daemon-reload` 和 `systemctl enable --now stockinsight.service`。运行数据位于 `/var/lib/stockinsight/v1`。状态可用 `systemctl status stockinsight`、`journalctl -u stockinsight` 及工作台 Status 查看。
 
 服务默认在用户专有目录生成浏览器凭据。用相同的服务账号、环境及 `--data-dir` 执行 `key web`、`key mcp` 或 `key portfolio`，在私有终端查看相应凭据。也可用 `STOCKINSIGHT_WEB_PASSWORD`、`STOCKINSIGHT_MCP_KEY`、`STOCKINSIGHT_PORTFOLIO_KEY` 独立提供。Linux 凭据目录和文件仅限当前服务用户，Windows 使用 NTFS 访问控制。
+
+## 托管升级
+
+1. 在 GitHub 仓库 Settings → General → Releases 启用不可变发布，再把 Actions 仓库变量 `STOCKINSIGHT_RELEASES` 设为 `true`。推到 `main` 后，Windows 和 Linux 测试、前端重建和包预检需全部通过。仅发布仍位于主线顶端的提交。发布标签、包和清单可按提交追溯。将变量改为 `false` 可暂停后续发布。
+2. 安装 CPython 3.14 和 uv，把可信提交中的 [release_host.py](../ops/release_host.py) 和 [release_source.py](../ops/release_source.py) 放在开发目录外同一专用私有目录。固定这两个引导文件，协议变更时人工更新。以下 `ROOT` 是当前账号专有的安装目录，`DATA` 是已初始化的独立 v1 工作区，均用绝对路径。私有仓库才需给管理器设置只读 `STOCKINSIGHT_RELEASE_TOKEN`。
+3. 先用 `python -IB ROOT/release_host.py --root ROOT --role standby --once` 下载并预检。按部署需要追加 `--extra semantic --extra filings --extra fiscal --extra history`，两步保持一致。去掉 `--once` 即持续更新备用机。备用机不带工作区，不监听端口，不接管调度。
+4. 停旧主机后用 `python -IB ROOT/release_host.py --root ROOT --role active --workspace DATA` 接管。Windows 登录快捷方式用基础解释器 `pythonw.exe` 加同样参数及 `--tray`，原账号已启用隧道时将已核验的客户端放在 `ROOT/tunnel-client.exe` 或设 `STOCKINSIGHT_TUNNEL_CLIENT`。Linux 在原 systemd 单元替换 ExecStart，安装目录放在 StateDirectory 内。首次接管须能访问发布源。跨机迁移时先停旧端，另行交接数据、凭据、私有入口及订阅，确认成功后旧端改为备用，不共享 SQLite 文件。
+5. 在 [Status → 版本与连接](http://127.0.0.1:8765/status#release) 看实际构建、本次启动后 Main 读取和最近核验的正式版。每 15 分钟检查，超过 35 分钟未确认一致时不再显示同步。备用机看 `ROOT/state.json`。已安装版本可离线重启。管理命令及定时备份使用其中 `current` 指向的版本下 `app` 目录及其独立虚拟环境。
+
+只切换兼容的正式版。先校验清单、归档、数据库版本与迁移校验和，预检工作台和 MCP，再停旧服务、创建并核验检查点。新版本的本地 MCP 路由、分流和投递循环启动后才确认切换。失败时回到上一版程序并暂停该故障提交，等待修复版。回退不重放数据或回执。数据库或协议不兼容时保留旧版，人工评估迁移。隧道、实际报告读取、主聊天及手机送达另行核实。
 
 ## 开发与测试
 
@@ -56,7 +66,7 @@ Windows x64 按 [CPython 3.15 开发环境](../ops/python315/README.md)安装 uv
 | `STOCKINSIGHT_NEWS_DELAY_SECONDS` | 可选 Alpaca 新闻授权延迟。留空时先请求当前窗口，403 后尝试延迟 901 秒，成功则保存该延迟。账户权限升级后可设 0 重新探测。 |
 | `FINNHUB_API_KEY` | 可选免费账号 key。60 秒查询全市场 general news，120 秒检查并购新闻和已识别的 USD 个股，使用日期窗口回补。general 和 merger 的历史完整性无法确认时记缺口。Finnhub 请求全局至少间隔 1.1 秒。 |
 | `STOCKINSIGHT_SEC_CONTACT` | 用于 SEC 数据请求的联系邮箱。 |
-| `STOCKINSIGHT_DIGEST_INTERVAL_MINUTES` | T2 简报周期，1–10080 分钟，按 UTC 固定边界合并，优先于每日时刻。两项均留空时每 60 分钟，有内容才交付。 |
+| `STOCKINSIGHT_DIGEST_INTERVAL_MINUTES` | T2 简报周期，1–10080 分钟，按 UTC 固定边界合并，优先于每日时刻。偏好及两项配置均留空时每天美东 09:00，有内容才交付。 |
 | `STOCKINSIGHT_DIGEST_TIMES` | 可选美东每日时刻，例如 `08:30,16:15`，随夏令时切换。已定时的报告保留其到期时刻。 |
 | `STOCKINSIGHT_BATCH_CLAIMS_PER_HOUR` | 公共普通批次每小时领取额度，0–12，默认 12。设 0 暂停普通分诊，继续采集，Fast 与研究有独立额度。 |
 | `STOCKINSIGHT_WATCHLIST_FILE`、`STOCKINSIGHT_WATCHLIST_NAME` | 可选本地证券 CSV 与名单标识。 |
@@ -114,7 +124,7 @@ python -m stockinsight.bls_observe cpi 2026-12 --summarize .stockinsight/bls-obs
 ### Main 收件与复核
 
 1. 定时调用 `list_reports`，首次从 `after="0"` 开始，可选订阅 `alert.qualified`。两路按 `alert_id` 去重，跳过已处理或 `main_observed` 的报告。按序调用 `get_alert(alert_id, view="brief")`，每成功处理一份才保存该项 `cursor`。列表每页最多 50 份，整页处理完再用 `next_cursor` 继续。简报与补报每页最多 25 项，有 `next_offset` 时用原报告 ID 调用 `read_report_page(ident, offset, view="brief")`，读完再汇总。若已保存全部前页，可按 `resume_offset` 接续。
-2. 短讯只展示 `notification` 和可选的「详情」链接。遇到 `requires_full` 先读同版全文，短讯为空时按同版事实提炼，保留未落实和不确定性。完整依据用单条或成员的报告 ID 调用 `get_alert(alert_id, view="full")`（默认）。更新后刷新助手工具，已有主聊天可在 Status → 助手连接 → 主聊天短讯复制说明，沿用当前订阅和周期。
+2. 按当次返回的 `delivery_rule` 合并各页，短讯只展示【快讯】或【投资早报】的 `notification` 和可选的「详情」链接。编号留给查询、去重和回执。旧工具省略 `view` 也会带上同版规则和短讯。遇到 `requires_full` 先读同版全文，短讯为空时按同版事实提炼，保留未落实和不确定性。完整依据用单条或成员的报告 ID 调用 `get_alert(alert_id, view="full")`（默认）。仅在工具参数等变更或仍使用旧说明时刷新助手工具，已有主聊天可在 Status → 助手连接 → 主聊天短讯复制说明，沿用当前订阅和周期。
 3. 按原网址用 `find_news_reports(url)` 查最近 25 个已研判版本，含静默项。仅在用户指定时，用 `request_news_review(report_id, request_key)` 复核一份全由新闻组成的原始分析。简报须选其中的原始报告，混合结论及复核结果不能再提交。重试用同一键，完成后用返回的 `report_id` 调用 `get_alert`。持续观察须另行确认。
 
 ### Worker 领取与唤醒

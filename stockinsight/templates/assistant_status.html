@@ -81,6 +81,13 @@
     <a href="/status?pending_only=1#inbox">核对待确认报告 →</a>
   </article>
 </section>
+{% set build = board.release %}
+<details id="release" {% if build.phase not in ('current','unmanaged') %}open{% endif %}>
+  <summary>版本与连接 · {{ build.commit[:12] if build.commit else '源码运行' }} · {{ {'unmanaged':'未托管升级','current':'与最近核验的正式版一致','checking':'正在检查','staging':'准备新版','manual':'版本不兼容，需人工升级','rollback':'新版未通过，已回退','failed':'检查或升级失败','blocked':'已暂停重试故障版本'}.get(build.phase,'版本状态待核实') }}</summary>
+  {% if build.latest %}<p>上次核验的正式版 {{ build.latest[:12] }} · {{ when(build.checked) }}</p>{% endif %}
+  <p>交付协议 v{{ build.contract }} · 本次启动后 Main 最近一次读取短讯 {{ when(build.brief) }} · 全文 {{ when(build.full) }}</p>
+  <small>读取记录涵盖所有主助手。仅有全文时可能是旧工具或主动查阅，无法据此确认 Dot 已展示或手机已收到。</small>
+</details>
 <details id="assistant" {% if not mcp_ready or key_conflict or (waiting and not poll) or (board.continuity and ('connection' in board.continuity.issues or 'main' in board.continuity.issues or 'worker' in board.continuity.issues)) %}open{% endif %}>
   <summary>助手连接 · {{ '凭据冲突' if key_conflict else ('Main 凭据已配置' if mcp_ready else 'Main 凭据未配置') }} · 有效 Push 订阅 {{ board.subscriptions }}</summary>
   {% if dot_phase %}<p>本机私有隧道 · {{ {'ready':'已连通 OpenAI','connecting':'连接中','uncertain':'暂未能核实，正在复查','offline':'断开，正在重试'}.get(dot_phase,'待确认') }}。{% if dot_last_ok %}最近一次正常 {{ dot_last_ok }}。{% endif %}另查助手的实际订阅与领取。</p>{% endif %}

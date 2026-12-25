@@ -641,7 +641,7 @@ def coverage(db):
                FROM agent_tasks WHERE scope='public' GROUP BY lane,state""")]
     calls = {op:dict(last_at=at,last_nonempty_at=hit,age_seconds=int(
                 (datetime.fromisoformat(stamp)-datetime.fromisoformat(at)).total_seconds()))
-             for op,at,hit in db.execute("SELECT * FROM assistant_activity")}
+             for op,at,hit in db.execute("SELECT * FROM assistant_activity WHERE operation NOT LIKE 'report_view:%'")}
     due = db.execute("""SELECT min(due_at) FROM analysis_reports WHERE delivered IS NULL AND recovery IS NULL
                         AND tier=2 AND due_at IS NOT NULL""").fetchone()[0]
     return {"sources":sources,"source_packs":plan.packs,"gaps":gaps,"worker":queue,

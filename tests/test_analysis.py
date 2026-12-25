@@ -14,6 +14,7 @@ class AnalysisPipelineTests(unittest.TestCase):
         self.conn = self.enterContext(closing(db.connect(":memory:")))
         self.wire = monitor_feeds.Source("wire","https://example.com/news","news",60)
         self.enterContext(patch.dict(os.environ,STOCKINSIGHT_DIGEST_TIMES="10:00"))
+        os.environ.pop("STOCKINSIGHT_DIGEST_INTERVAL_MINUTES", None)
         self.enterContext(patch.object(agent_tasks,"now",side_effect=lambda:self.stamp))
 
     def tick(self,seconds):
@@ -322,6 +323,74 @@ class AnalysisPipelineTests(unittest.TestCase):
             self.tick(91)
             msg = routing.inbox(self.conn)["items"][0]
             self.assertEqual(routing.report(self.conn,msg["alert_id"])["evidence_status"],"source_only")
+
+    def test_daily_digest_follows_new_york_clock_across_weekends_and_dst(self):
+        os.environ.pop("STOCKINSIGHT_DIGEST_TIMES")
+        for start, expected in (
+            ("2025-03-07T14:00:00Z", "2025-03-08T14:00:00Z"),
+            ("2025-03-08T14:00:00Z", "2025-03-09T13:00:00Z"),
+            ("2025-03-09T12:59:59Z", "2025-03-09T13:00:00Z"),
+            ("2025-11-01T13:00:00Z", "2025-11-02T14:00:00Z"),
+        ):
+            self.assertEqual(routing.next_digest(start), db.instant(expected))
+        os.environ["STOCKINSIGHT_DIGEST_TIMES"] = "08:30,16:15"
+        self.assertEqual(routing.next_digest(self.stamp), db.instant("2025-01-13T21:15:00Z"))
+        os.environ["STOCKINSIGHT_DIGEST_INTERVAL_MINUTES"] = "30"
+        self.assertEqual(routing.next_digest(self.stamp), db.instant("2025-01-13T14:30:00Z"))
+        self.assertEqual(routing.next_digest(self.stamp, 15), db.instant("2025-01-13T14:15:00Z"))
+
+    def test_empty_morning_stays_silent_and_restart_delivers_every_due_page_once(self):
+        os.environ.pop("STOCKINSIGHT_DIGEST_TIMES")
+        self.tick(0)  # 09:00 EST
+        self.assertFalse(routing.inbox(self.conn)["items"])
+        with db.write(self.conn):
+            ids = [routing._save(self.conn,dict(headline=f"Story {i}"),"analysis",2,self.stamp)["alert_id"]
+                   for i in range(61)]
+        self.tick(86400-1)
+        self.assertFalse(routing.inbox(self.conn)["items"])
+        self.tick(601)  # Scheduler resumes ten minutes late.
+        self.tick(1)
+        envelope, = routing.inbox(self.conn)["items"]
+        self.assertEqual(envelope["member_count"],len(ids))
+        seen, offset = [], "0"
+        while offset is not None:
+            page = routing.report(self.conn,envelope["alert_id"],offset)
+            seen.extend(item["report_id"] for item in page["items"])
+            offset = page["next_offset"]
+        self.assertCountEqual(seen,ids)
+        self.assertFalse(self.conn.execute("SELECT 1 FROM analysis_reports WHERE delivered IS NULL").fetchone())
+
+    def test_daily_schedule_is_separate_from_the_two_hour_delivery_reference(self):
+        os.environ.pop("STOCKINSIGHT_DIGEST_TIMES")
+        self.stamp = db.instant("2025-01-13T18:00:00Z")
+        with db.write(self.conn):
+            for name in ("scheduled","urgent"):
+                item = dict(external_id=name,title=name,text=name,published_at=self.stamp)
+                monitor_stream.record(self.conn,self.wire,item,b"article",self.stamp,[])
+        self.tick(300)
+        job = self.rpc("claim_task")
+        lease = {k:job[k] for k in ("task_id","lease")}
+        ctx = self.rpc("task_context",**lease)
+        due = db.instant("2025-01-14T14:00:00Z")
+        self.assertEqual(ctx["next_digest_at"],due)
+        rows = [self.results([item],"market",tier) for item,tier in zip(ctx["items"],(2,1),strict=True)]
+        self.rpc("submit_task",**lease,result=dict(findings=rows))
+        urgent, = routing.inbox(self.conn)["items"]
+        self.assertEqual(urgent["tier"],1)
+        preferences.update_profile(self.conn,dict(digest_interval_minutes=30))
+        self.tick(7300)
+        def pending(at):
+            info = routing.latency(self.conn,at)
+            self.assertEqual(info["target_seconds"]["T2"],7200)
+            scheduled, = [g for g in info["groups"] if g["tier"]==2]
+            self.assertEqual(scheduled["overdue_unconfirmed"],1)
+            return scheduled["digest_not_due"],scheduled["digest_overdue"]
+        self.assertEqual(pending(self.stamp),(1,0))
+        self.assertEqual(pending(due),(0,1))
+        routing.maintain(self.conn,due)
+        self.assertEqual(pending(due),(0,0))
+        digest, = routing.inbox(self.conn,urgent["cursor"])["items"]
+        self.assertEqual((digest["kind"],digest["created_at"]),("digest",due))
 
     def test_three_stage_latency_uses_digest_receipt_and_counts_missing_times(self):
         with db.write(self.conn):

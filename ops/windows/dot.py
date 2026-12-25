@@ -44,7 +44,7 @@ def _decode(sealed):
 
 
 def _client():
-    client = config.local_path(CLIENT)
+    client = config.local_path(os.environ.get("STOCKINSIGHT_TUNNEL_CLIENT") or CLIENT)
     with client.open("rb") as handle:
         if hashlib.file_digest(handle, "sha256").hexdigest() != CLIENT_SHA256:
             raise ValueError("Unexpected tunnel client build.")
