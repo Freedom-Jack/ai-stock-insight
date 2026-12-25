@@ -91,7 +91,15 @@ def supervise(server, path):
 
     def shutdown():
         try:
-            os.read(0, 1)  # EOF on parent exit, including an interrupted upgrade.
+            # A blocking CRT read on Windows can hold the stdin descriptor lock
+            # while native extensions initialize, preventing new threads from starting.
+            os.set_blocking(0, False)
+            while not server.should_exit:
+                try:
+                    os.read(0, 1)  # EOF on parent exit, including an interrupted upgrade.
+                    break
+                except BlockingIOError:
+                    time.sleep(0.5)
         finally:
             server.should_exit = True
 
