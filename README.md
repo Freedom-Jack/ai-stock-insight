@@ -42,7 +42,7 @@ uv run --no-sync python -m stockinsight serve
 
 ## 开发
 
-开发前先读[产品与核心设计](docs/PRODUCT.md)。Windows x64 在仓库根目录使用 [CPython 3.15 独立环境](ops/python315/README.md)。首次使用或开发锁变更时执行第一行，第二行运行全套测试，第三行示范按模块验证。
+开发前先读[产品与核心设计](docs/PRODUCT.md)。Windows x64 使用 [CPython 3.15 独立环境](ops/python315/README.md)。若尚无 uv 管理的 3.15，先执行 `uv python install 3.15`。从仓库根目录运行以下命令，首次使用或开发锁变更时执行第一行，第二行运行全套测试，第三行示范按模块验证。
 
 ```powershell
 .\ops\python315\dev.cmd setup

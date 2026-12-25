@@ -46,7 +46,8 @@ def serve(directory, port, reader, writer, *, worker=False):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("serve",))
-    p.add_argument("--personal", action="store_true", help="Use the configured personal service.")
+    # Older desktop bridge configurations name the default mode explicitly.
+    p.add_argument("--personal", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--worker", action="store_true", help="Use only the separate STOCKINSIGHT_WORKER_KEY.")
     p.add_argument("--port", type=int, default=int(os.getenv("STOCKINSIGHT_DESK_PORT", "8765")))
     args = p.parse_args(argv)

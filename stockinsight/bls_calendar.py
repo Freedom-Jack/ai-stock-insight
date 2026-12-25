@@ -1,14 +1,11 @@
 """Shared parser for bounded official iCalendar schedules."""
 
-
 import re
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from .db import instant
 
-HOST = "www.bls.gov"
-PATH = "/schedule/news_release/bls.ics"
 ZONE = "America/New_York"
 
 

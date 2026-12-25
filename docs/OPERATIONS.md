@@ -18,7 +18,7 @@ Linux 部署使用专用的非 root `stockinsight` 账号。在 `/opt/stockinsig
 
 ## 开发与测试
 
-Windows x64 使用 [CPython 3.15 开发环境](../ops/python315/README.md)。首次使用或开发锁变更后运行 `.\ops\python315\dev.cmd setup`。日常从仓库根目录运行 `.\ops\python315\dev.cmd -m tests`，可追加 unittest 参数。
+Windows x64 按 [CPython 3.15 开发环境](../ops/python315/README.md)安装 uv 管理的解释器，再运行 `.\ops\python315\dev.cmd setup`。开发锁变更后重新运行 setup。日常从仓库根目录运行 `.\ops\python315\dev.cmd -m tests`，可追加 unittest 参数。
 
 入口仅在子进程内将 `DEV_DATA_ROOT` 设为仓库下的 `.stockinsight\python315`，开发工作区位于其中的 `workspace`。测试退出时清理其 `cache\ai-stock-insight\tests` 下的临时工作区。根目录 3.14 环境供托盘、MCP、监控、通知和语义初筛使用。开发期间保持根 `.venv`、登录快捷方式和运行中服务不变。
 
@@ -78,7 +78,7 @@ Alpaca 的时间窗和页 token 与当页证据同事务提交，重复页面去
 
 Status、`/api/v1/monitor/health` 和 MCP `monitor_health` 提供相同的分流与交付汇总。先看最近 24 小时收件中初始化、归档和进入 Fast / Batch 的各有多少。首次采集时最近两分钟的新事件照常分流。若一开始就失败，恢复后还会补查首次失败以来有明确时间的发布。Batch 默认聚合五分钟。检查时间逾期超过采集租约时长（150 秒）时，检查调度与积压。
 
-跨工作区切换时，可用 `python -m stockinsight recover-gap --since <上次核实的带时区时间>` 从存量原件补查最多 14 天。重复执行不会重复入队。
+跨工作区切换时，等新工作区完成首次采集，再运行 `python -m stockinsight recover-gap --since <旧工作区最后核实的检查时间>`。时间须带时区，且在新工作区首次检查之前的 14 天内。仅从初始化时保留的原件中补查可归属的硬事件。重复执行不会重复入队。
 
 1. **无领取记录**时看 Worker 最近轮询、待领、额度和过期数。只有初始化与归档时不产生任务，空轮询仍记时。若连轮询都没有，检查凭据、助手端定时任务和实际工具列表。
 2. **未见报告**时先看[推送核对](http://127.0.0.1:8765/status#delivery)，再看待汇入简报的时间和[主聊天待确认](http://127.0.0.1:8765/status?pending_only=1#inbox)。回调接受只证明平台响应成功。取全表示已为助手返回每条摘要，不代表助手已理解或展示。
@@ -135,7 +135,7 @@ Worker 可订阅 `agent.requested` 和 `research.requested`。Fast / Batch 分�
 
 - Main 和 Worker 都应保留定时拉取，订阅须在 `refreshBefore` 前续约。重连时已被平台接受或已有主聊天观察的报告不会重新推送，漏项用收件箱补查。
 - **可选回调** 用 `STOCKINSIGHT_CALLBACK_HOSTS` 指定逗号分隔的精确域名或显式 `*.example.org` 后缀。默认兼容已有 ChatGPT/OpenAI 订阅。自定义名单会替换默认值。接收器需支持 challenge 和签名消息。没有兼容回调的助手可持续使用 MCP pull。无人值守定时、静默会话及手机提醒取决于各平台账号的实际能力。
-- 本地 stdio 可运行 `python -m stockinsight.desktop_mcp serve --personal`，用 `STOCKINSIGHT_DATA_DIR`、`STOCKINSIGHT_DESK_PORT` 指向同一服务。独立 Worker 加 `--worker`，服务和桥均须配置同一个 `STOCKINSIGHT_WORKER_KEY`，缺失时拒绝连接。OpenAI Secure MCP Tunnel 可在 `MCP_EXTRA_HEADERS` 与 `MCP_DISCOVERY_EXTRA_HEADERS` 注入 `X-StockInsight-Key: env:STOCKINSIGHT_TUNNEL_AUTH`，该值仅配置在隧道客户端。
+- 本地 stdio 可运行 `python -m stockinsight.desktop_mcp serve`，用 `STOCKINSIGHT_DATA_DIR`、`STOCKINSIGHT_DESK_PORT` 指向同一服务。独立 Worker 加 `--worker`，服务和桥均须配置同一个 `STOCKINSIGHT_WORKER_KEY`，缺失时拒绝连接。OpenAI Secure MCP Tunnel 可在 `MCP_EXTRA_HEADERS` 与 `MCP_DISCOVERY_EXTRA_HEADERS` 注入 `X-StockInsight-Key: env:STOCKINSIGHT_TUNNEL_AUTH`，该值仅配置在隧道客户端。
 
 ## 按研究任务取外部材料
 
